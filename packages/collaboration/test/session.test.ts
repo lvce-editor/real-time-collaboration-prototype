@@ -122,6 +122,17 @@ test('HTTP routes do not expose LVCE filesystem or traversal paths', async t => 
   for (const path of ['/remote/etc/passwd', '/../../package.json', '/api/anything']) assert.equal((await fetch(f.url + path)).status, 404)
   assert.equal((await fetch(f.url + '/api/create', { method: 'POST', headers: { Origin: 'https://evil.test' }, body: '{}' })).status, 400)
 })
+test('missing static assets return a generic 404 without filesystem details', async t => {
+  const f = await fixture(); t.after(f.close)
+  for (const path of ['/6803dac/config/extensions.json', '/6803dac/', '/favicon.ico', '/collaboration.css', '/transport-worker.js', '/workbench-client.js']) {
+    const response = await fetch(f.url + path)
+    const body = await response.text()
+    assert.equal(response.status, 404, path)
+    assert.equal(body, 'Not found', path)
+    assert.equal(response.headers.get('content-type'), 'text/plain; charset=utf-8', path)
+  }
+  assert.equal((await fetch(f.url + '/api/join', { method: 'POST', body: JSON.stringify({ session: 'missing' }) })).status, 400)
+})
 test('project limits and traversal paths are rejected', async t => {
   const f = await fixture(); t.after(f.close)
   assert.throws(() => f.create('H', { '../secret': 'x' }), /Invalid text/)

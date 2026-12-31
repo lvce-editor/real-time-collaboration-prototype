@@ -332,6 +332,20 @@ export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001,
   }, Math.min(idleMs, 60_000))
   sweep.unref()
   const assets: Record<string, [string, string]> = { '/workbench-client.js': ['workbench-client.js', 'text/javascript'], '/collaboration.css': ['collaboration.css', 'text/css'], '/transport-worker.js': ['transport-worker.js', 'text/javascript'] }
+  const notFound = (res: ServerResponse): void => {
+    res.statusCode = 404
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+    res.end('Not found')
+  }
+  // A missing path or a directory is an ordinary 404. Other read failures still fail the request.
+  const readAsset = async (file: string): Promise<Buffer | undefined> => {
+    try {
+      return await readFile(file)
+    } catch (error) {
+      if (error instanceof Error && ['ENOENT', 'ENOTDIR', 'EISDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return undefined
+      throw error
+    }
+  }
   const request = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     try {
       res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -357,8 +371,10 @@ export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001,
         res.end(JSON.stringify({ development }))
       } else if (req.method === 'GET' && assets[path]) {
         const [file, mime] = assets[path]
+        const content = await readAsset(fileURLToPath(new URL(`../../../dist/${file}`, import.meta.url)))
+        if (content === undefined) return notFound(res)
         res.setHeader('Content-Type', mime)
-        res.end(await readFile(fileURLToPath(new URL(`../../../dist/${file}`, import.meta.url))))
+        res.end(content)
       } else if (req.method === 'GET' && (path === '/' || path === '/index.html' || path === '/favicon.ico' || path.startsWith('/6803dac/'))) {
         // Only the copied immutable workbench is readable. Local filesystem RPC,
         // shared-process WebSockets and paths outside this artifact stay denied.
@@ -366,13 +382,14 @@ export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001,
         const file = resolve(base, path === '/' ? 'index.html' : '.' + decodeURIComponent(path))
         if (!file.startsWith(base.endsWith(sep) ? base : base + sep)) throw new Error('Invalid asset path')
         const mime: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ttf': 'font/ttf', '.woff2': 'font/woff2', '.wasm': 'application/wasm', '.ico': 'image/x-icon' }
+        const content = await readAsset(file)
+        if (content === undefined) return notFound(res)
         res.setHeader('Content-Type', mime[extname(file)] ?? 'application/octet-stream')
         res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp')
         res.setHeader('Cross-Origin-Opener-Policy', 'same-origin')
-        res.end(await readFile(file))
+        res.end(content)
       } else {
-        res.statusCode = 404
-        res.end('Not found')
+        notFound(res)
       }
     } catch (error) {
       res.statusCode = 400
