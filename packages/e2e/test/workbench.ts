@@ -10,7 +10,8 @@ export async function action(page: Page, id: string, args = {}) {
 export const editor = (page: Page) => page.locator('.Editor:visible')
 export async function joined(page: Page) {
   await ready(page)
-  await expect.poll(async () => (await snapshot(page)).connected).toBe(true)
+  // Starting several workbenches at once can take longer than the default timeout.
+  await expect.poll(async () => (await snapshot(page)).connected, { timeout: 15_000 }).toBe(true)
   await expect(editor(page).locator('textarea')).toBeVisible()
   await expect(page.locator('body')).toHaveAttribute('data-collaboration-connected', 'true')
   await expect.poll(async () => (await snapshot(page)).log).toContain('Joined collaboration')
