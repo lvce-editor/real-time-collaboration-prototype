@@ -62,7 +62,7 @@ export async function buildWorkbench(output: string) {
     // The renderer worker is an esbuild bundle: modules initialize on first use and
     // declare their functions as reassigned variables.
     ['      return Remote;\n    };\n    platform = getPlatform();', '      return Web;\n    };\n    platform = getPlatform();'],
-    ['  await Workbench2.startup(', `  init_ExtensionHostQuickPick();
+    ['  await Workbench2.startup(initData, Platform.getPlatform(), AssetDir.assetDir);', `  init_ExtensionHostQuickPick();
   init_FileSystemMemory();
   init_HtmlPreviewUrl();
   init_LayoutWidgets();
@@ -71,7 +71,8 @@ export async function buildWorkbench(output: string) {
   init_StatusBarWorker();
   init_UpdateDynamicFocusContext();
   init_WrapEditorCommands();
-  await Workbench2.startup(`],
+  collaborationStartup = Workbench2.startup(initData, Platform.getPlatform(), AssetDir.assetDir);
+  await collaborationStartup;`],
     ['runEditorCommand = async (editor, fullId, restArgs, preserveFocus = false) => {', `runEditorCommand = async (editor, fullId, restArgs, preserveFocus = false) => {
   if (editor.uri.startsWith('memfs:///collaboration/') && !['Editor.loadContent', 'Editor.updateDiagnostics', 'Editor.handleFocus', 'Editor.handleBlur', 'Editor.handleSettingsChanged', 'Editor.resize', 'Editor.setLanguageId'].includes(fullId)) return state4.rpc.invoke('Collaboration.local', editor, fullId, restArgs, preserveFocus);`],
     // A saved layout outlives its session. Restoring a shared preview from it would
@@ -84,6 +85,10 @@ export async function buildWorkbench(output: string) {
     // Like the native editor, reconcile applies widget ownership declarations in
     // the worker. The renderer process rejects them, which would lose the edit.
     ['var commandMap2 = {', `const isSharedPreviewUrl = url => isHtmlPreviewUrl(url) && decode(url).startsWith('memfs:///collaboration/');
+// Settles when the views of the initial layout are loaded. A view that is still
+// loading misses a change of the workspace: the Explorer would stay empty.
+var collaborationStartup;
+const workbenchStarted = () => Promise.resolve(collaborationStartup).catch(() => {});
 var commandMap2 = {
   'Collaboration.raw': async (editor, command, args, preserveFocus) => {
     await actualInvoke(command, editor.uid, ...args);
@@ -114,6 +119,7 @@ var commandMap2 = {
     await invoke2('Viewlet.executeCommands', reconcile(state.commands.map(c => typeof c[0] === 'string' && c[0].startsWith('Viewlet.') ? c : ['Viewlet.send', editor.uid, ...c])));
   },
   'Collaboration.workspace': async (files) => {
+    await workbenchStarted();
     const main = Object.values(getAllInstances()).find(x => x.moduleId === 'Main');
     if (main) await execute2('Viewlet.executeViewletCommand', main.state.uid, 'closeAllEditors');
     await invoke56('FileSystem.mkdir', 'memfs:///collaboration');
@@ -187,7 +193,10 @@ var commandMap2 = {
     }
     return closed;
   },
-  'Collaboration.status': (item) => invoke60('Collaboration.status', item),
+  'Collaboration.status': async (item) => {
+    await workbenchStarted();
+    await invoke60('Collaboration.status', item);
+  },
   'Collaboration.pick': (items) => showQuickPick({items: items.map(item => ({...item, value: item}))}),
   'Collaboration.input': (options) => showQuickInput(options),
   'Collaboration.controls': (...args) => state4.rpc.invoke('Collaboration.action', ...args),`],
