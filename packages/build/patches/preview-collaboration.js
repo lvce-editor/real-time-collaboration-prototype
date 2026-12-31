@@ -12,7 +12,7 @@ const collaborationLinkedCss = new Map();
 const isCollaborationUri = uri => typeof uri === 'string' && uri.startsWith(collaborationRoot);
 const isCollaborationMirror = uri => isCollaborationUri(uri) && collaborationMode !== 'host';
 const collaborationNotify = (kind, payload) => {
-  void invoke('Collaboration.previewNotify', kind, payload).catch(console.error);
+  void invoke('ExtensionHost.executeCommand', 'collaboration.preview', kind, payload).catch(console.error);
 };
 const collaborationMirrorContent = uri => {
   const matches = collaborationMirror && collaborationRoot + collaborationMirror.file === uri;

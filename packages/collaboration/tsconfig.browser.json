@@ -16,8 +16,7 @@
     "allowImportingTsExtensions": true
   },
   "include": [
-    "src/workbench-client.ts",
-    "src/vendor.d.ts",
-    "src/transport-worker.ts"
+    "src/page/main.ts",
+    "src/extension/main.ts"
   ]
 }

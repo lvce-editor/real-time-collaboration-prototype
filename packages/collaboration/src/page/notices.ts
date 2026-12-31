@@ -1,4 +1,4 @@
-import type { Notice, NoticeAction } from './access-view.ts'
+import type { Notice, NoticeAction } from '../access-view.ts'
 
 type Options = {
   run: (action: NoticeAction) => void

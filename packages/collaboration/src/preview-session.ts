@@ -73,7 +73,7 @@ export class PreviewSession {
     if (!this.mode && isPreviewFile(file)) void this.start(role, files)
   }
 
-  // The server forgets the preview when the host disconnects.
+  // The authority forgets the preview when the host disconnects.
   republish(): void {
     if (this.mode !== 'host' || !this.published) return
     this.dependencies.send({ type: 'preview', preview: this.published })

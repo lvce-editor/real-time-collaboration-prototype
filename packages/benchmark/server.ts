@@ -1,39 +1,31 @@
 import { createServer } from 'node:http'
-import type { Socket, AddressInfo } from 'node:net'
-import { monitorEventLoopDelay } from 'node:perf_hooks'
-import { createCollaboration } from '@lvce-editor/real-time-collaboration/server'
+import type { AddressInfo, Socket } from 'node:net'
+import { createRelay } from '@lvce-editor/collaboration-relay'
+import { measureProcess } from './metrics.ts'
 
-const f = createCollaboration()
-const server = createServer(f.request)
-server.on('upgrade', f.upgrade)
-const sockets = new Set<Socket>()
-let written = 0, read = 0, peakRss = 0, peakHeap = 0
-server.on('connection', socket => {
-  sockets.add(socket)
-  socket.on('close', () => { written += socket.bytesWritten; read += socket.bytesRead; sockets.delete(socket) })
-})
-const delay = monitorEventLoopDelay({ resolution: 20 }); delay.enable()
-const startedCpu = process.cpuUsage()
-function metrics() {
-  const memory = process.memoryUsage()
-  peakRss = Math.max(peakRss, memory.rss); peakHeap = Math.max(peakHeap, memory.heapUsed)
-  return { serverPeakRssBytes: peakRss, serverPeakHeapBytes: peakHeap, serverCpuMs: (process.cpuUsage(startedCpu).user + process.cpuUsage(startedCpu).system) / 1000, serverEventLoopP95Ms: delay.percentile(95) / 1e6, serverEventLoopMaxMs: delay.max / 1e6, serverBytesSent: written + [...sockets].reduce((n, s) => n + s.bytesWritten, 0), serverBytesReceived: read + [...sockets].reduce((n, s) => n + s.bytesRead, 0), serverSockets: sockets.size }
+/** The relay, like the server runs it. It never sees what is in the messages. */
+export async function startRelay() {
+  const relay = createRelay(), server = createServer(), sockets = new Set<Socket>()
+  let written = 0, read = 0
+  server.on('upgrade', relay.upgrade)
+  server.on('connection', socket => {
+    sockets.add(socket)
+    socket.on('close', () => { written += socket.bytesWritten; read += socket.bytesRead; sockets.delete(socket) })
+  })
+  await new Promise<void>(resolve => server.listen({ port: 0, host: '127.0.0.1' }, resolve))
+  const sum = (key: 'bytesWritten' | 'bytesRead'): number => [...sockets].reduce((total, socket) => total + socket[key], 0)
+  return {
+    url: `ws://127.0.0.1:${(server.address() as AddressInfo).port}/collaboration`,
+    traffic: () => ({ serverBytesSent: written + sum('bytesWritten'), serverBytesReceived: read + sum('bytesRead'), serverSockets: sockets.size }),
+    close: async () => { await relay.close(); await new Promise(resolve => server.close(resolve)) },
+  }
 }
-await new Promise<void>(resolve => server.listen({ port: 0, host: '127.0.0.1' }, resolve))
-const host = f.create('Host', { 'benchmark.txt': '' })
-const monitor = setInterval(() => process.send?.({ type: 'metrics', ...metrics() }), 1000)
-let closing = false
-async function close() {
-  if (closing) return
-  closing = true; clearInterval(monitor); delay.disable()
-  await f.close()
-  await new Promise<void>(resolve => server.close(() => resolve()))
-  process.disconnect?.()
+
+if (import.meta.main) {
+  const relay = await startRelay(), metrics = measureProcess('server')
+  const report = (type: string): void => { process.send?.({ type, url: relay.url, metrics: { ...metrics.read(), ...relay.traffic() } }) }
+  const monitor = setInterval(() => report('metrics'), 1000)
+  process.on('message', () => report('summary'))
+  process.on('disconnect', () => { clearInterval(monitor); metrics.stop(); void relay.close().finally(() => process.exit()) })
+  report('ready')
 }
-process.on('disconnect', () => { void close() })
-process.on('message', (message: { type: string; start?: number; length?: number }) => {
-  if (message.type === 'join') process.send?.({ type: 'joined', credentials: Array.from({ length: message.length! }, (_, j) => f.join(host.session, `User ${message.start! + j}`)) })
-  if (message.type === 'summary') process.send?.({ type: 'summary', text: f.sessions.get(host.session)!.doc.getText('benchmark.txt').toString(), ...metrics() })
-  if (message.type === 'close') void close()
-})
-process.send?.({ type: 'ready', url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, credentials: host })

@@ -1,61 +1,69 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createPublicKey, verify } from 'node:crypto'
-import * as Y from 'yjs'
-import { fixture, client } from './helpers.ts'
+import { Authority, createProject } from '../src/authority.ts'
+import type { Message } from '../src/messages.ts'
+import { PeerSession } from '../src/peer-session.ts'
+import { fixture, hostProject, participant, replicaOf, until } from './helpers.ts'
 
-test('development bootstrap assigns distinct identities/colors and only the first host', async () => {
-  const f = await fixture({ development: true })
-  try {
-    const identities = await Promise.all(Array.from({ length: 10 }, async () => {
-      const response = await fetch(f.url + '/api/dev', { method: 'POST', body: '{}' })
-      assert.equal(response.status, 200)
-      return response.json()
-    }))
-    assert.equal(new Set(identities.map(x => x.id)).size, 10)
-    assert.equal(new Set(identities.map(x => x.session)).size, 1)
-    const members = [...[...f.sessions.values()][0].members.values()]
-    assert.deepEqual(members.map(x => x.name), Array.from({ length: 10 }, (_, i) => `user-${i + 1}`))
-    assert.equal(new Set(members.map(x => x.color)).size, 10)
-    assert.deepEqual(members.map(x => x.role), ['host', ...Array(9).fill('reader')])
-  } finally { await f.close() }
-})
-
-test('development endpoint is opt-in and origin protected', async () => {
-  for (const development of [false, true]) {
-    const f = await fixture({ development })
-    try {
-      const response = await fetch(f.url + '/api/dev', { method: 'POST', body: '{}', headers: development ? { origin: 'http://foreign.invalid' } : {} })
-      assert.equal(response.status, 400)
-      assert.equal(f.sessions.size, 0)
-    } finally { await f.close() }
+// Participants of a development session deliver accepted changes to each other
+// directly. What they pass on is signed by the authority.
+test('peers accept only what the authority has signed for them', async t => {
+  const sent = new Map<string, Message[]>([['host', []], ['guest', []]])
+  const authority = new Authority(createProject({ 'a.txt': '' }), {
+    session: 'session', development: true,
+    send: (to, message, except) => { for (const [id, messages] of sent) if (to === 'all' ? id !== except : to.includes(id)) messages.push(message) },
+  })
+  t.after(() => authority.dispose())
+  await authority.start()
+  authority.connected(['host', 'guest'])
+  for (const id of sent.keys()) authority.receive(id, { type: 'hello', name: 'ignored' })
+  const find = async (id: string, type: string): Promise<Message> => {
+    await until(() => sent.get(id)!.some(message => message.type === type), `${type} for ${id}`)
+    return sent.get(id)!.splice(sent.get(id)!.findIndex(message => message.type === type), 1)[0]
   }
-})
+  const snapshot = await find('host', 'snapshot'), replica = replicaOf(t, snapshot)
+  assert.equal(snapshot.self.name, 'user-1')
+  assert.equal((await find('guest', 'snapshot')).self.name, 'user-2')
 
-test('signaling stays within authenticated session and only committed edits get signed', async () => {
-  const f = await fixture({ development: true })
-  try {
-    const join = async () => (await fetch(f.url + '/api/dev', { method: 'POST', body: '{}' })).json()
-    const hc = await join(), gc = await join()
-    const h = await client(f.url, hc), g = await client(f.url, gc)
-    const snapshot = await h.wait('snapshot'); await g.wait('snapshot')
-    const outsider = await client(f.url, f.create('Other'))
-    const otherSnapshot = await outsider.wait('snapshot')
-    h.send({ type: 'signal', to: gc.id, description: { type: 'offer', sdp: 'test' } })
-    assert.equal((await g.wait('signal')).from, hc.id)
-    h.send({ type: 'signal', to: otherSnapshot.self.id, description: { type: 'offer' } })
-    h.send({ type: 'ping' }); await h.wait('pong')
-    assert.equal(outsider.messages.some(x => x.type === 'signal'), false)
-    const doc = new Y.Doc(); doc.getText('README.md').insert(0, 'Signed')
-    const update = Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64'); doc.destroy()
-    h.send({ type: 'update', update, sequence: 1 })
-    const envelope = await h.wait('peer-relay')
-    const key = createPublicKey({ key: snapshot.peerKey, format: 'jwk' })
-    assert.equal(verify(null, Buffer.from(envelope.payload), key, Buffer.from(envelope.signature, 'base64')), true)
-    assert.equal(verify(null, Buffer.from(envelope.payload + ' '), key, Buffer.from(envelope.signature, 'base64')), false)
-    assert.equal(JSON.parse(envelope.payload).session, hc.session)
-    g.send({ type: 'update', update, sequence: 1 })
-    assert.match((await g.wait('error')).message, /Write access/)
-    assert.equal(g.messages.some(x => x.type === 'peer-relay'), false)
-  } finally { await f.close() }
+  const update = replica.edit('a.txt', text => text.insert(0, 'Signed'))
+  authority.receive('host', { type: 'update', update, sequence: 1 })
+  const change = await find('host', 'peer-relay')
+  authority.receive('host', { type: 'cursor', file: 'a.txt', cursor: { anchor: {}, head: {} } })
+  const cursor = await find('host', 'peer-relay')
+  // Without permission, there is nothing to pass on.
+  authority.receive('guest', { type: 'update', update, sequence: 1 })
+  assert.match((await find('guest', 'error')).message, /Write access/)
+  assert.equal(sent.get('guest')!.some(message => message.type === 'peer-relay'), false)
+
+  const received: Message[] = []
+  const peer = (session: string) => {
+    const result = new PeerSession({ reset: () => {}, peer: () => {}, send: () => {}, log: () => {}, receive: message => received.push(message) })
+    result.reset({ peerKey: snapshot.peerKey, self: 'guest', session })
+    for (const id of ['host', 'third']) result.member({ id, name: id, role: 'host', color: '', online: true, requested: false })
+    return result
+  }
+  const text = ({ payload, signature }: Message): string => JSON.stringify({ payload, signature })
+  const settled = () => new Promise(resolve => setTimeout(resolve, 100))
+  const own = peer('session')
+  own.receive('host', text({ ...change, payload: change.payload.replace('"host"', '"third"') }))
+  own.receive('third', text(change)); own.receive('stranger', text(change)); own.receive('host', '{')
+  peer('other').receive('host', text(change))
+  await settled()
+  assert.deepEqual(received, [])
+  own.receive('host', text(change)); own.receive('host', text(cursor)); own.receive('host', text(cursor))
+  await settled()
+  assert.deepEqual(received.map(message => message.type), ['update', 'cursor'])
+  assert.equal(received[0].update, update)
+})
+test('signals reach only the addressed member of the same session', async t => {
+  const { url } = await fixture(t)
+  const host = await hostProject(t, url, { 'a.txt': '' }), other = await hostProject(t, url, { 'a.txt': '' })
+  const first = await participant(t, url, host.session), second = await participant(t, url, host.session)
+  first.connection.send([second.id], { type: 'signal', description: { type: 'offer', sdp: 'test' } })
+  assert.equal((await second.wait('signal')).sender, first.id)
+  first.connection.send([other.id], { type: 'signal', description: { type: 'offer' } })
+  // Forwarded in order, so the first one would have arrived before.
+  first.connection.send([second.id], { type: 'signal', description: { type: 'answer' } })
+  await second.wait('signal')
+  assert.equal(other.messages.some(message => message.type === 'signal'), false)
 })

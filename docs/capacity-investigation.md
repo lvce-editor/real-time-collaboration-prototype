@@ -39,3 +39,28 @@ Clients negotiate the batched format. Document snapshots precede complete roster
 The roster includes current cursors. Previously every browser republished its cursor whenever anyone joined, and each publication was broadcast again to everyone. Late joins now get the server's current cursors directly; they no longer trigger that extra all-to-all traffic. Disconnect removes cached cursors, replacement retains authorization and recovery snapshots retain committed edits. Browser decompression and message handling remain ordered across reconnects.
 
 Complete roster delivery is still quadratic in aggregate bytes across a sequential join ramp. Document/cursor broadcasts are linear per event. Large browser populations, high cursor/edit rates, large imported documents, slow network links and the development WebRTC full mesh need their own measured workloads. This change does not claim 20,000 connections or production capacity. No upstream package release is needed: the prototype is private and its workbench integration uses local version-checked patches.
+
+## After moving the authority to the host
+
+The measurements above belong to the earlier design, in which the server owned the project. Now the server forwards messages, and the host validates changes and sends snapshots and rosters. The separate workload therefore has three processes: relay, host and guests. The levels, the ramp of 200 connections, the deadline and the conditions for passing are unchanged. The host counts as one of the participants.
+
+Rosters are still encoded and compressed once for all guests who arrive together. The host sends them to the relay with a list of receivers, so the upload of the host does not grow with the size of the group, except for one snapshot per guest. The format is no longer negotiated, because all participants of a session use the same version. Guests recognize a compressed message by its checksum and length for the shared decoder cache, instead of a frame number.
+
+One local run on Node 27 (Linux x64) gave:
+
+| Measurement | 1,000 | 10,000 |
+| --- | ---: | ---: |
+| Connected | 1,000 | 10,000 |
+| Setup | 1,207 ms | 18,501 ms |
+| Edit propagation | 299 ms | 2,701 ms |
+| p50 / p95 delivery latency | 162 / 282 ms | 1,351 / 2,507 ms |
+| Relay peak RSS | 102.0 MiB | 195.6 MiB |
+| Relay sent | 38.4 MiB | 3,083.7 MiB |
+| Relay received | 1.5 MiB | 34.2 MiB |
+| Host peak RSS | 111.8 MiB | 231.4 MiB |
+| Host CPU time | 0.4 s | 5.4 s |
+| Unexpected closes | 0 | 0 |
+
+These numbers come from another machine than the ones above, so they do not show whether the new design is faster or slower. Compare the published reports of two workflow runs for that. The combined diagnostic passed up to 1,000 participants and reached 4,830 of 10,000 before the deadline.
+
+The host here is a Node.js process with the real authority. A browser additionally renders the editor and saves changes to IndexedDB, and it can have a slow upload. This is not measured.

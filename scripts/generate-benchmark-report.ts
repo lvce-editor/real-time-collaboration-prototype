@@ -14,6 +14,8 @@ type BenchmarkResult = {
   p95Ms?: number
   peakRssBytes?: number
   serverPeakRssBytes?: number
+  hostPeakRssBytes?: number
+  hostEventLoopP95Ms?: number
   serverEventLoopP95Ms?: number
   serverBytesSent?: number
   connectBatch?: number
@@ -61,6 +63,8 @@ const rows = benchmark.results.map(result => {
     ['Server peak RSS', result.serverPeakRssBytes == null ? '—' : `${(result.serverPeakRssBytes / 1048576).toFixed(1)} MiB`],
     ['Server traffic sent', result.serverBytesSent == null ? '—' : `${(result.serverBytesSent / 1048576).toFixed(1)} MiB`],
     ['Server event-loop p95', result.serverEventLoopP95Ms == null ? '—' : `${result.serverEventLoopP95Ms.toFixed(1)} ms`],
+    ['Host peak RSS', result.hostPeakRssBytes == null ? '—' : `${(result.hostPeakRssBytes / 1048576).toFixed(1)} MiB`],
+    ['Host event-loop p95', result.hostEventLoopP95Ms == null ? '—' : `${result.hostEventLoopP95Ms.toFixed(1)} ms`],
     ['Connection ramp', result.connectBatch ?? '—'],
   ]
   return `<article class="result ${result.status === 'passed' ? 'passed' : 'failed'}"><div class="result-heading"><h3>${result.count.toLocaleString()} participants</h3><span class="status">${esc(result.status ?? 'incomplete')}</span></div><dl>${metrics.map(([name, value]) => `<div><dt>${esc(name)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>${result.reason ? `<p class="failure">Failure: ${esc(result.reason)}</p>` : ''}</article>`
@@ -121,7 +125,7 @@ const html = `<!doctype html>
   </section>
   <section class="intro" aria-labelledby="diagnostic-title">
     <h2 id="diagnostic-title">Combined-process diagnostic</h2>
-    <p>The original 20-at-a-time ramp shares a process between server and clients. It measures their combined cost; capacity above is measured with a separate server and a 200-at-a-time ramp. Both retain complete presence, the 45-second deadline and the 768 MiB heap limit per process. A failure here is retained, not treated as a server connection limit.</p>
+    <p>The original 20-at-a-time ramp shares a process between relay server, host and guests. It measures their combined cost; capacity above is measured with a separate process for each of them and a 200-at-a-time ramp. The server only forwards messages; the host owns the project. Both retain complete presence, the 45-second deadline and the 768 MiB heap limit per process. A failure here is retained, not treated as a server connection limit.</p>
     ${diagnostic}
   </section>
   <section class="demo" aria-labelledby="demo-title">

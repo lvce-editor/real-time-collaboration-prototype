@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@lvce-editor/real-time-collaboration": "0.1.0",
-    "@lvce-editor/server": "0.131.12"
+    "@lvce-editor/collaboration-relay": "0.1.0",
+    "@lvce-editor/real-time-collaboration": "0.1.0"
   }
 }

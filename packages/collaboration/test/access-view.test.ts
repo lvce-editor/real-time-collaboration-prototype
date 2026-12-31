@@ -1,24 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { accessChange, accessNotice, isEditCommand, isReadCommand, isTypedText, participantItems, requestNotice, sessionActions, sessionNotice, statusItem, type AccessView, type Member } from '../src/access-view.ts'
+import { accessChange, accessNotice, isTypedText, participantItems, requestNotice, sessionActions, sessionNotice, statusItem, type AccessView } from '../src/access-view.ts'
+import type { Member } from '../src/messages.ts'
 
 const member = (name: string, role: Member['role'], more: Partial<Member> = {}): Member => ({ id: name, name, role, color: '#fff', online: true, requested: false, ...more })
 const view = (self: Member | undefined, others: Member[], more: Partial<AccessView> = {}): AccessView => ({ phase: 'online', development: false, self, members: self ? [self, ...others] : others, ...more })
 const host = member('Ada', 'host'), reader = member('Bo', 'reader'), writer = member('Cy', 'writer')
 const labels = (value: AccessView) => sessionActions(value, { preview: false }).map(action => action.label)
 
-test('only commands that change text count as edits', () => {
-  for (const command of ['Editor.type', 'Editor.paste', 'Editor.cut', 'Editor.deleteLeft', 'Editor.insertLineBreak', 'Editor.handleTab', 'Editor.unindent', 'Editor.undo', 'Editor.moveLineDown', 'Editor.copyLineDown', 'Editor.toggleLineComment', 'Editor.format']) {
-    assert.equal(isEditCommand(command), true, command)
-    assert.equal(isReadCommand(command), false, command)
-  }
-  for (const command of ['Editor.cursorLeft', 'Editor.selectAll', 'Editor.copy', 'Editor.handleMouseDown', 'Editor.handleWheel', 'Editor.cancelSelection']) {
-    assert.equal(isEditCommand(command), false, command)
-    assert.equal(isReadCommand(command), true, command)
-  }
-  // Moving a selection with the mouse is not moving a line.
-  assert.equal(isEditCommand('Editor.moveSelection'), false)
-})
 test('typed text is told apart from shortcuts and navigation keys', () => {
   const key = (key: string, more = {}, graph = false) => isTypedText({ key, ctrlKey: false, metaKey: false, altKey: false, getModifierState: name => graph && name === 'AltGraph', ...more })
   assert.equal(key('a'), true); assert.equal(key(' '), true); assert.equal(key('😀'), true)
@@ -81,4 +70,15 @@ test('an ended session explains how to continue', () => {
   assert.match(sessionNotice(view(reader, [host], { phase: 'replaced' }))!.text, /another window/)
   assert.deepEqual(sessionNotice(view(reader, [host], { phase: 'ended', development: true }))!.actions.map(action => action.id), ['Reload'])
   assert.equal(sessionNotice(view(reader, [host])), undefined)
+})
+test('nobody is told that they can edit while the host is away', () => {
+  const away = { ...host, online: false }, value = view(writer, [away], { hostAway: true })
+  assert.match(accessNotice(value)!.text, /Ada is offline\. Editing is paused until they return/)
+  assert.match(statusItem(value).text, /Paused, host offline/)
+  assert.equal(accessNotice(view(writer, [host])), undefined)
+  // The project was never received, so there is no role to explain.
+  const waiting = view(undefined, [], { phase: 'waiting', hostAway: true })
+  assert.match(sessionNotice(waiting)!.text, /opens as soon as they return/)
+  assert.equal(accessNotice(waiting), undefined)
+  assert.match(statusItem(waiting).text, /Waiting for the host/)
 })

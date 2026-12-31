@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test'
+import { devPort } from '../ports.ts'
 import { action, append, editor, grant, joined, revoke, snapshot } from './workbench.ts'
-test.use({ baseURL: 'http://127.0.0.1:3001' })
+test.use({ baseURL: `http://127.0.0.1:${devPort}` })
 test('dev command automatically joins tabs and browsers with working WebRTC and cleanup', async ({ browser }) => {
   const context = await browser.newContext(), other = await browser.newContext()
   try {

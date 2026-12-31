@@ -1,0 +1,17 @@
+{
+  "name": "@lvce-editor/collaboration-relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/relay.ts",
+    "./frames": "./src/frames.ts"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "ws": "8.23.4"
+  }
+}

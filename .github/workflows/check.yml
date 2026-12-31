@@ -24,7 +24,6 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
       - run: npm test
-      - run: node packages/server/scripts/patch-server.ts
   browser:
     name: Browser collaboration
     runs-on: ubuntu-latest

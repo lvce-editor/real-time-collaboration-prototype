@@ -7,7 +7,13 @@
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
-    "types": ["node"]
+    "types": [
+      "node"
+    ]
   },
-  "include": ["../server/src/server.ts", "src/session-server.ts", "src/vendor.d.ts"]
+  "include": [
+    "../relay/src/**/*.ts",
+    "../server/src/**/*.ts",
+    "src/node/**/*.ts"
+  ]
 }

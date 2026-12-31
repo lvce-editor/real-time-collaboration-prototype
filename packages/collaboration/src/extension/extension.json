@@ -1,0 +1,20 @@
+{
+  "id": "builtin.collaboration",
+  "name": "Collaboration",
+  "description": "Edit a project together, without a server that understands it.",
+  "version": "0.1.0",
+  "browser": "dist/collaborationMain.js",
+  "isolated": true,
+  "preserveRuntimeOnWorkspaceChange": true,
+  "workerName": "Collaboration Worker",
+  "contentSecurityPolicy": ["default-src 'none'", "script-src 'self'"],
+  "activation": ["onCommand:collaboration.connect", "onCommand:collaboration.started", "onStatusBarItem", "onOutput:collaboration"],
+  "commands": [
+    { "id": "collaboration.controls", "label": "Collaboration: Session controls" },
+    { "id": "collaboration.connect", "label": "Collaboration: Connect the page", "internal": true },
+    { "id": "collaboration.started", "label": "Collaboration: The workbench has started", "internal": true },
+    { "id": "collaboration.documents", "label": "Collaboration: Report text documents", "internal": true },
+    { "id": "collaboration.preview", "label": "Collaboration: Report the HTML preview", "internal": true }
+  ],
+  "outputChannels": [{ "id": "collaboration", "label": "Collaboration" }]
+}
