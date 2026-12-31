@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test'
+import { expect, type Browser, type Page } from '@playwright/test'
 export const snapshot = (page: Page) => page.evaluate(() => (globalThis as any).lvceCollaboration.snapshot())
 export async function ready(page: Page) {
   await page.waitForFunction(() => !!(globalThis as any).lvceCollaboration)
@@ -53,3 +53,86 @@ export async function revoke(host: Page, guest: Page) {
   await action(host, 'Permission', { id: (await snapshot(guest)).self.id, role: 'reader' })
 }
 export const documentText = (page: Page) => editor(page).locator('.EditorRow').evaluateAll(rows => rows.map(row => row.textContent).join('\n'))
+export const texts = async (page: Page): Promise<Record<string, string>> => (await snapshot(page)).texts
+export const logOf = async (page: Page): Promise<string> => (await snapshot(page)).log
+// State of the visible native editor, including rows that are not rendered.
+export const nativeState = (page: Page): Promise<{ file: string; text: string; caret: [number, number] }> => page.evaluate(async () => {
+  const url = '/56b33a7/packages/renderer-process/dist/rendererProcessMain.js'
+  const { executeCommand } = await import(url)
+  const uid = Number(document.querySelector<HTMLElement>('.Editor[data-uid]')!.dataset.uid)
+  const { uri } = (await executeCommand('Collaboration.editors')).find((e: any) => e.uid === uid)
+  const { text, selections } = await executeCommand('Collaboration.state', uid)
+  return { file: uri.slice('memfs:///collaboration/'.length), text, caret: [selections[2], selections[3]] }
+})
+export const occurrences = (text: string, part: string): number => text.split(part).length - 1
+// Every replica and every visible native editor holds the same project, nothing
+// is left to acknowledge, and each contribution exists exactly once.
+export async function converged(pages: Page[], contributions: string[] = []): Promise<Record<string, string>> {
+  await expect(async () => {
+    const states = await Promise.all(pages.map(snapshot))
+    for (const state of states) {
+      expect(state.connected).toBe(true)
+      expect(state.pending).toBe(0)
+      expect(state.texts).toEqual(states[0].texts)
+    }
+    const project = Object.values(states[0].texts).join('\0')
+    for (const contribution of contributions) expect(occurrences(project, contribution), contribution).toBe(1)
+    for (const native of await Promise.all(pages.map(nativeState))) expect(native.text).toBe(states[0].texts[native.file])
+  }).toPass({ timeout: 15_000 })
+  return texts(pages[0])
+}
+// "Joined collaboration" is logged once per completed (re)connection, so a
+// reconnect is only proven by a higher count than before the interruption.
+export const joins = async (page: Page): Promise<number> => occurrences(await logOf(page), 'Joined collaboration')
+export async function rejoined(page: Page, before: number) {
+  await expect.poll(() => joins(page), { timeout: 15_000 }).toBeGreaterThan(before)
+  await joined(page)
+}
+export const paused = (page: Page, timeout = 10_000) => Promise.all([
+  expect(page.locator('body')).toHaveAttribute('data-collaboration-connected', 'false', { timeout }),
+  expect(page.locator('body')).toHaveAttribute('data-collaboration-readonly', 'true', { timeout }),
+])
+export async function memberOf(page: Page, name: string): Promise<any> {
+  return (await snapshot(page)).members.find((m: any) => m.name === name)
+}
+export async function focus(page: Page) {
+  await editor(page).locator('textarea').focus()
+  await expect(editor(page).locator('textarea')).toBeFocused()
+}
+// Navigation keys and text input reach the editor on different paths. Text that
+// must land at the caret has to wait until the navigation was applied.
+export async function type(page: Page, text: string, at: 'Home' | 'End' = 'End') {
+  await focus(page)
+  await page.keyboard.press(`ControlOrMeta+${at}`)
+  await expect.poll(async () => {
+    const { text, caret } = await nativeState(page), lines = text.split('\n')
+    return at === 'Home' ? caret.join() === '0,0' : caret.join() === `${lines.length - 1},${lines.at(-1)!.length}`
+  }).toBe(true)
+  await page.keyboard.insertText(text)
+}
+export async function host(browser: Browser, { files, url = '/' }: { files?: Record<string, string>; url?: string } = {}) {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  await page.goto(url); await action(page, 'Host project', { name: 'Host', files }); await joined(page)
+  return { context, page, invitation: (await snapshot(page)).invitation as string }
+}
+export async function join(browser: Browser, invitation: string, name: string) {
+  const context = await browser.newContext()
+  const page = await context.newPage()
+  await page.goto(invitation); await action(page, 'Join project', { name }); await joined(page)
+  return page
+}
+// A host and any number of guests in separate browser contexts. Guests join at
+// the same time; `origins` routes a participant through another address, such as
+// a fault-injecting proxy.
+export async function group(browser: Browser, names: string[], { files, writers = names, origins = {} }: { files?: Record<string, string>; writers?: string[]; origins?: Record<string, string> } = {}) {
+  const owner = await host(browser, { files, url: origins.Host })
+  const id = new URL(owner.invitation).hash
+  const guests: Record<string, Page> = {}
+  const close = async () => { await Promise.all([owner.context, ...Object.values(guests).map(page => page.context())].map(context => context.close())) }
+  try {
+    await Promise.all(names.map(async name => { guests[name] = await join(browser, `${origins[name] ?? ''}/${id}`, name) }))
+    for (const name of writers) await grant(owner.page, guests[name])
+  } catch (error) { await close(); throw error }
+  return { host: owner.page, guests, all: [owner.page, ...names.map(name => guests[name])], id, close }
+}
