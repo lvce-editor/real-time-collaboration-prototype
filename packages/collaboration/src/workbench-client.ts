@@ -342,13 +342,22 @@ async function action(id?: string, args: any = {}) {
     default: throw new Error(`Unknown collaboration action: ${id}`)
   }
 }
+// Key bindings are resolved in the renderer worker, while text arrives directly.
+// Without this order, text typed right after a key would overtake it and land at
+// the old caret or next to a selection instead of replacing it.
+let input = Promise.resolve()
+function inOrder(operation: () => Promise<unknown>): Promise<void> {
+  input = input.then(operation).then(() => {}, console.error)
+  return input
+}
 const bridge = {
   action,
+  keyBinding: (identifier: number) => inOrder(() => invoke('Collaboration.keyBinding', identifier)),
   preview: (kind: string, payload: unknown) => preview.notify(kind, payload),
-  localUid: async (uid: number, command: string, ...args: unknown[]) => {
+  localUid: (uid: number, command: string, ...args: unknown[]) => inOrder(async () => {
     const editor = (await editors()).find(e => e.uid === uid)
-    if (editor) return bridge.local(editor, command.includes('.') ? command : `Editor.${command}`, args, false)
-  },
+    if (editor) await bridge.local(editor, command.includes('.') ? command : `Editor.${command}`, args, false)
+  }),
   local: (editor: Editor, command: string, args: unknown[], preserveFocus: boolean) => enqueue(async () => {
     if (!(await editors()).some(e => e.uid === editor.uid)) return { ...editor, commands: [] }
     const file = editorFile(editor), text = doc?.getText(file)
