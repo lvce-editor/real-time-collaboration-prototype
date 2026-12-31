@@ -10,6 +10,12 @@ The Explorer creates files in the local memory filesystem of one workbench. When
 
 The transport worker isolates connection lifecycle and heartbeats. The UI owns the CRDT binding and emits structured messages. A future adapter must provide reliable ordered delivery or add sequencing/retransmission; merely swapping a WebSocket for unreliable datagrams is insufficient. Document updates and presence are separate protocol messages.
 
+## Access messages
+
+`access-view.ts` derives every message about access from the authoritative roster and the connection phase, and `notices.ts` displays them. The input of a reader stays read-only, so typed characters are recognized from key events and other edits from their blocked editor commands. Selection, scrolling and copying are neither blocked nor reported. A decline needs no message of its own: the host sets the role `reader` again, which clears the request, and the guest recognizes a request that ended without write access. The comparison also covers a change made while the guest was disconnected.
+
+Messages reuse the styles of the workbench notifications, but not their implementation, which overlaps several notifications, is not announced to assistive technology and cannot change a message with its buttons. There is one message per topic, and the host sees one request at a time in order of arrival. The status bar item is a native LVCE item that a guarded patch adds to the status bar worker.
+
 ## Recovery and resource bounds
 
 A reconnect replaces the client document with a fresh authoritative snapshot. Offline editing is disabled. Already acknowledged changes survive reconnect; an in-flight change may commit even if its acknowledgement is lost. Unacknowledged/rejected changes are not replayed after reconnect or revocation, and the Output channel reports that they may have been discarded. This prototype does not promise offline editing or persistent sessions. Each credential has one current connection; a replacement invalidates its predecessor without letting the old socket publish additional edits. A window whose connection was replaced, for example by a duplicated tab, stays read-only and does not reconnect.

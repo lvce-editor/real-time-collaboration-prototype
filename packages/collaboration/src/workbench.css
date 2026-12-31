@@ -3,3 +3,12 @@
 .remote-cursor-label { position: absolute; bottom: 100%; left: -2px; color: white; font-size: 11px; white-space: nowrap; padding: 2px 4px; border-radius: 3px; }
 .collaboration-avatar { display: inline-block; background: #ffffff40; border-radius: 50%; width: 15px; height: 15px; text-align: center; margin-right: 4px; }
 .remote-selection { position: absolute; opacity: 0.25; }
+.collaboration-notices { position: fixed; right: 30px; bottom: 34px; z-index: 999; display: flex; flex-direction: column; gap: 8px; width: 350px; max-width: calc(100vw - 60px); }
+.collaboration-notices > .Notification { position: relative; right: auto; bottom: auto; width: 100%; max-width: 100%; padding: 10px 12px; outline: none; border: 1px solid var(--ContrastBorder, rgba(127, 127, 127, 0.35)); }
+.collaboration-notices .NotificationMessage { font-size: 13px; }
+.collaboration-notices .NotificationOptions { display: flex; gap: 8px; margin-top: 8px; }
+.collaboration-notices .NotificationOption { width: auto; flex: 0 1 auto; padding: 5px 12px; border: 0; cursor: pointer; }
+.collaboration-notices .NotificationOption:not(:first-child) { background: transparent; box-shadow: inset 0 0 0 1px currentColor; }
+.collaboration-notice-close { position: absolute; top: 8px; right: 6px; width: 22px; height: 22px; padding: 3px; border: 0; color: inherit; background: transparent; cursor: pointer; }
+.collaboration-notice-close .MaskIcon { display: block; width: 16px; height: 16px; background: currentColor; }
+.collaboration-notices button:focus-visible, .collaboration-notices > .Notification:focus-visible { outline: 2px solid var(--LinkForeground, #3794ff); outline-offset: 1px; }

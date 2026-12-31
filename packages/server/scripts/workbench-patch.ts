@@ -68,6 +68,7 @@ export async function buildWorkbench(output: string) {
   init_LayoutWidgets();
   init_PreviewWorker2();
   init_SimpleBrowserWorker();
+  init_StatusBarWorker();
   init_UpdateDynamicFocusContext();
   init_WrapEditorCommands();
   await Workbench2.startup(`],
@@ -186,12 +187,13 @@ var commandMap2 = {
     }
     return closed;
   },
+  'Collaboration.status': (item) => invoke60('Collaboration.status', item),
   'Collaboration.pick': (items) => showQuickPick({items: items.map(item => ({...item, value: item}))}),
   'Collaboration.input': (options) => showQuickInput(options),
   'Collaboration.controls': (...args) => state4.rpc.invoke('Collaboration.action', ...args),`],
     // Workers call the renderer worker through its command registry.
     ['Object.assign(commandMapRef, commandMap2);', `Object.assign(commandMapRef, commandMap2);
-  for (const id of ['Collaboration.previewNotify', 'Collaboration.previewRender']) register2(id, commandMap2[id]);`],
+  for (const id of ['Collaboration.controls', 'Collaboration.previewNotify', 'Collaboration.previewRender']) register2(id, commandMap2[id]);`],
     // The palette caches entries by their hash, so the entry must be part of the
     // hashed list. The prefix makes it run through ExtensionHost.executeCommand.
     ['const entries = getAll5();', `const entries = [...getAll5(), { id: 'ext.Collaboration.controls', label: 'Collaboration: Session controls' }];`],
@@ -249,6 +251,40 @@ const loadContent = async (state, savedState) => {
   await replace(join(base, 'main-area-worker/dist/mainAreaWorkerMain.js'), [
     ['const getViewletModuleId$1 = async (uri, opener, applicationId) => {', "const getViewletModuleId$1 = async (uri, opener, applicationId) => {\n  if (uri.startsWith('memfs:///collaboration/')) return 'Editor';"],
     ['const resolveEditorViewlet = async (editorInput, applicationId) => {', "const resolveEditorViewlet = async (editorInput, applicationId) => {\n  if (editorInput.uri?.startsWith('memfs:///collaboration/')) return { moduleId: 'Editor' };"],
+  ])
+  await replace(join(base, 'status-bar-worker/dist/statusBarWorkerMain.js'), [
+    // Left items are rebuilt when extensions change. This is where the status bar
+    // adds back the items of its own, so the session state is kept as well.
+    ['  return [...statusBarItems.filter(item => !isProgressItem(item)), ...items.values()];', `  const otherItems = statusBarItems.filter(item => !isProgressItem(item) && item.name !== 'Collaboration');
+  return [...(collaborationItem ? [collaborationItem] : []), ...otherItems, ...items.values()];`],
+    ["const namePrefix = 'progress:';", "const namePrefix = 'progress:';\nlet collaborationItem;"],
+    ['const commandMap$1 = {', `const setCollaborationStatus = async ({ icon, text, tooltip }) => {
+  collaborationItem = {
+    ariaLabel: \`\${text}. \${tooltip}\`,
+    command: '',
+    elements: [{ type: Icon, value: icon }, { type: Text, value: text }],
+    enabled: true,
+    extensionId: '',
+    isError: false,
+    name: 'Collaboration',
+    providerId: '',
+    tooltip
+  };
+  for (const uid of getKeys()) {
+    const { newState, oldState } = get$1(uid);
+    // A status bar that is still loading adds the item itself.
+    if (newState.initial) continue;
+    set$3(uid, oldState, { ...newState, statusBarItemsLeft: withProgressItems(newState.statusBarItemsLeft) });
+    await renderOutOfBand(uid);
+  }
+};
+const commandMap$1 = {`],
+    ["  'StatusBar.create': create,", "  'Collaboration.status': setCollaborationStatus,\n  'StatusBar.create': create,"],
+    // The controls stay open until the user chooses, so the click does not wait.
+    ['  if (item.name === Notifications) {\n    await handleClickNotification();', `  if (item.name === 'Collaboration') {
+    invoke$2('Collaboration.controls').catch(error => console.error(error));
+  } else if (item.name === Notifications) {
+    await handleClickNotification();`],
   ])
   await replace(join(base, 'output-view/dist/outputViewWorkerMain.js'), [
     ['const getExtensionOptions = async applicationId => {', "const getExtensionOptions = async applicationId => {\n  const collaboration = { id: 'Collaboration', label: 'Collaboration', uri: 'memfs:///collaboration-output.txt' };"],
