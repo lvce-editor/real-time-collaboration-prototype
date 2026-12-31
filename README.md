@@ -13,7 +13,7 @@ npm run typecheck
 npm start
 ```
 
-Open http://127.0.0.1:3000 in separate browser profiles. The complete LVCE IDE loads. Open its command palette (Ctrl/Cmd+Shift+P), keep the `>` command prefix, and choose **Collaboration: Session controls**. Use **Host project** for the demo or **Host folder** to import up to 100 text files / 500 kB. **Copy invitation** copies the shareable URL. Guests choose **Join project** and **Request write access**; the host chooses **Participants**, then a reader to approve or a writer to revoke. The real Explorer opens shared files, while **Show Output** opens LVCE’s Collaboration output channel. Imported line endings are normalized to LF. Download individual edited files using **Download file**. Sessions are in memory and expire 30 minutes after the last participant disconnects; a server restart removes them.
+Open http://127.0.0.1:3000 in separate browser profiles. The complete LVCE IDE loads. Open its command palette (Ctrl/Cmd+Shift+P), keep the `>` command prefix, and choose **Collaboration: Session controls**. Use **Host project** for the demo or **Host folder** to import up to 100 text files / 500 kB. **Copy invitation** copies the shareable URL. Guests choose **Join project** and **Request write access**; the host chooses **Participants**, then a reader to approve or a writer to revoke. The real Explorer opens shared files. A file that the host or an approved writer creates there is shared with everyone. **Show Output** opens LVCE’s Collaboration output channel. Imported line endings are normalized to LF. Download individual edited files using **Download file**. Sessions are in memory and expire 30 minutes after the last participant disconnects; a server restart removes them.
 
 ### Share an HTML preview
 

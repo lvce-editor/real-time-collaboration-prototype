@@ -2,7 +2,8 @@ import * as Y from 'yjs'
 import { PeerTransport } from './peer-transport.ts'
 import { isPreviewFile } from './preview-protocol.ts'
 import { PreviewSession } from './preview-session.ts'
-import { applyLocalText, offsetAt, positionAt, relativeSelections, resolveSelections } from './native/binding.ts'
+import { canAddProjectFile, maxProjectFiles, maxProjectLength } from './project-files.ts'
+import { applyLocalText, localOrigin, offsetAt, positionAt, relativeSelections, resolveSelections } from './native/binding.ts'
 
 // The real workbench owns editors, keyboard input, Explorer and Output. These
 // commands are installed by the version-checked build-time workbench patch.
@@ -60,10 +61,42 @@ const canWrite = () => connected && (self?.role === 'host' || self?.role === 'wr
 const editorFile = (editor: Editor) => editor.uri.slice(root.length)
 async function editors(): Promise<Editor[]> { return invoke('Collaboration.editors') }
 async function state(editor: Editor): Promise<NativeState> { return invoke('Collaboration.state', editor.uid) }
+// Files that exist only in the workbench of this participant have no shared text.
+const sharedText = (file: string) => files.includes(file) ? doc?.getText(file) : undefined
+const localFiles = new Set<string>()
+function keepLocal(file: string, reason: string) {
+  if (localFiles.has(file)) return
+  localFiles.add(file)
+  log('info', 'File is not shared', { file, reason })
+}
+// The Explorer creates files in the local memory filesystem. Writers add them to
+// the project as soon as they are opened, before any cursor or edit refers to them.
+async function share(editor: Editor) {
+  const file = editorFile(editor)
+  if (!doc || files.includes(file) || !canWrite()) return
+  if (!canAddProjectFile(files, file)) { keepLocal(file, files.length < maxProjectFiles ? 'Unsupported path' : `Project limit: ${maxProjectFiles} text files`); return }
+  // The file can be deleted while its editor stays open.
+  const content = await invoke('Collaboration.readFile', file).then((value: string) => value.replace(/\r\n?/g, '\n'), () => undefined)
+  if (content === undefined || content.includes('\0') || content.length > maxProjectLength) { keepLocal(file, 'Unsupported content'); return }
+  // The session can end or pause while the file is read.
+  if (!doc || !canWrite()) return
+  files = [...files, file]
+  localFiles.delete(file)
+  send({ type: 'create-file', file })
+  const text = doc.getText(file)
+  if (content && !text.length) doc.transact(() => text.insert(0, content), localOrigin)
+  preview.fileAdded(self!.role, files, file)
+  log('info', 'File added to the project', { file })
+  const native = await state(editor)
+  if (native.text !== text.toString()) await invoke('Collaboration.snapshot', editor, text.toString(), native.selections)
+}
+async function shareVisible() {
+  for (const editor of (await editors()).filter(isVisible)) await share(editor)
+}
 async function capture() {
   const result: { editor: Editor; positions: Y.RelativePosition[] }[] = []
   for (const editor of await editors()) {
-    const text = doc?.getText(editorFile(editor))
+    const text = sharedText(editorFile(editor))
     if (text) result.push({ editor, positions: relativeSelections(text, (await state(editor)).selections) })
   }
   return result
@@ -84,7 +117,7 @@ function inputPermissions() {
   document.body.dataset.collaborationReadonly = String(!canWrite())
 }
 function publishCursor(file: string, native: NativeState) {
-  const text = doc?.getText(file)
+  const text = sharedText(file)
   if (!text || !connected) return
   send({ type: 'cursor', file, cursor: {
     anchor: Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(text, offsetAt(native.text, native.selections[0], native.selections[1]))),
@@ -117,6 +150,7 @@ function followEditors() {
     const opened = visible.find(editor => !previous.includes(String(editor.uid)))
     if (opened) currentFile = editorFile(opened)
     else if (visible.length && !visible.some(editor => editorFile(editor) === currentFile)) currentFile = editorFile(visible[0])
+    for (const editor of visible) await share(editor)
     await publishActiveCursor(); await presence()
   })
 }
@@ -157,7 +191,7 @@ async function presence() {
     if (!live.some(e => e.uid === uid)) { overlay.remove(); overlays.delete(uid) }
   }
   for (const editor of live) {
-    const file = editorFile(editor), text = doc?.getText(file)
+    const file = editorFile(editor), text = sharedText(file)
     if (!text) continue
     const native = await state(editor)
     let overlay = overlays.get(editor.uid)
@@ -225,7 +259,7 @@ function handleTransport(data: any, isCurrent = () => true) {
         connected = false; inputPermissions()
         doc?.destroy(); doc = new Y.Doc(); Y.applyUpdate(doc, decode(message.update))
         if (pending.size) log('info', 'Reconnected to authority; unacknowledged edits may have been discarded', { count: pending.size })
-        pending.clear(); cursors.clear(); self = message.self; files = message.files; members.clear()
+        pending.clear(); cursors.clear(); localFiles.clear(); self = message.self; files = message.files; members.clear()
         for (const member of message.members) members.set(member.id, member)
         for (const cursor of message.cursors) cursors.set(cursor.id, cursor)
         // Signaling can arrive while the workbench opens its native editor.
@@ -254,6 +288,14 @@ function handleTransport(data: any, isCurrent = () => true) {
         break
       }
       case 'update': { const positions = await capture(); if (doc) Y.applyUpdate(doc, decode(message.update), 'remote'); await sync(positions); break }
+      case 'file':
+        if (doc && !files.includes(message.file)) {
+          files = [...files, message.file]
+          await invoke('Collaboration.addFile', message.file, doc.getText(message.file).toString())
+          preview.fileAdded(self!.role, files, message.file)
+          await sync(await capture())
+        }
+        break
       case 'ack': pending.delete(message.sequence); break
       case 'roster':
         members.clear()
@@ -261,6 +303,7 @@ function handleTransport(data: any, isCurrent = () => true) {
         // The roster follows its snapshot on the same ordered WebSocket.
       case 'members':
       case 'member': {
+        const couldWrite = canWrite()
         const changes: Member[] = message.type !== 'member' ? message.members : [message.member]
         for (const member of changes) {
           if (members.get(member.id)?.online !== member.online) peers.member(member)
@@ -268,6 +311,7 @@ function handleTransport(data: any, isCurrent = () => true) {
           if (!member.online) cursors.delete(member.id)
           if (member.id === self?.id) self = member
         }
+        if (!couldWrite) await shareVisible()
         await presence(); log('info', 'Participants changed', { count: changes.length }); break
       }
       case 'preview': case 'preview-close': case 'preview-event': case 'preview-request': preview.receive(message); break
@@ -335,7 +379,7 @@ async function action(id?: string, args: any = {}) {
     case 'Show Output': await invoke('Collaboration.output'); break
     case 'Download file': {
       if (!doc || !currentFile) return
-      const url = URL.createObjectURL(new Blob([doc.getText(currentFile).toString()], { type: 'text/plain' }))
+      const url = URL.createObjectURL(new Blob([sharedText(currentFile)?.toString() ?? await invoke('Collaboration.readFile', currentFile)], { type: 'text/plain' }))
       const link = document.createElement('a'); link.href = url; link.download = currentFile.split('/').at(-1)!; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); break
     }
     case 'Leave': generation++; credentials = undefined; connected = false; clearTimeout(reconnectTimer); peers.reset(); worker.postMessage({ type: 'disconnect' }); doc?.destroy(); doc = undefined; sessionStorage.removeItem('collaboration.credentials'); cursors.clear(); await preview.leave(); await invoke('Collaboration.closeEditors'); for (const overlay of overlays.values()) overlay.remove(); overlays.clear(); inputPermissions(); break
@@ -360,14 +404,15 @@ const bridge = {
   }),
   local: (editor: Editor, command: string, args: unknown[], preserveFocus: boolean) => enqueue(async () => {
     if (!(await editors()).some(e => e.uid === editor.uid)) return { ...editor, commands: [] }
-    const file = editorFile(editor), text = doc?.getText(file)
+    await share(editor)
+    const file = editorFile(editor), text = sharedText(file)
     const before = await state(editor)
     const navigation = /\.(cursor|select|handle(Mouse|Pointer|ScrollBar)|handleWheel|handleFocus|handleBlur|handleKeyUp|resize)/.test(command)
-    if (!text || (!canWrite() && !navigation)) return invoke('Collaboration.raw', editor, 'Editor.handleBlur', [], true)
+    if (!doc || (!canWrite() && !navigation)) return invoke('Collaboration.raw', editor, 'Editor.handleBlur', [], true)
     const result = await invoke('Collaboration.raw', editor, command, args, preserveFocus)
     const after = await state(editor)
-    if (!canWrite() && after.text !== before.text) await invoke('Collaboration.snapshot', editor, text.toString(), before.selections)
-    else applyLocalText(text, before.text, after.text)
+    if (!canWrite() && after.text !== before.text) await invoke('Collaboration.snapshot', editor, before.text, before.selections)
+    else if (text) applyLocalText(text, before.text, after.text)
     currentFile = file; publishCursor(file, after); await presence(); return result
   }),
   snapshot: () => ({ connected, self, members: [...members.values()], invitation: credentials ? `${location.origin}/#${credentials.session}` : '', files, currentFile, texts: Object.fromEntries(files.map(f => [f, doc?.getText(f).toString()])), log: lines.join('\n'), pending: pending.size, preview: { mode: preview.mode, published: preview.published, mirror: preview.mirror } }),

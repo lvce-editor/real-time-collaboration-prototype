@@ -129,6 +129,13 @@ var commandMap2 = {
     return execute2('Viewlet.executeViewletCommand', main.state.uid, 'openUri', uri);
   },
   'Collaboration.writeFile': (name, text) => writeFile2('memfs:///collaboration/' + name, text),
+  'Collaboration.readFile': (name) => readFile2('memfs:///collaboration/' + name),
+  // Shows a file that another participant created. The refresh is not awaited,
+  // since views can wait for the collaboration queue.
+  'Collaboration.addFile': async (name, text) => {
+    await writeFile2('memfs:///collaboration/' + name, text);
+    execute2('Layout.handleWorkspaceRefresh', {}).catch(error => console.error(error));
+  },
   'Collaboration.log': async (text) => {
     await writeFile2('memfs:///collaboration-output.txt', text);
     const output = Object.values(getAllInstances()).find(x => x.moduleId === 'Output');
