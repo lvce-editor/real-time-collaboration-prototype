@@ -224,6 +224,20 @@ test('rejected native edits are discarded on authoritative reconnect', async ({ 
     await grant(p.host, p.guest); await append(p.guest, 'ACCEPTED'); await expect(editor(p.host)).toContainText('ACCEPTED')
   } finally { await p.close() }
 })
+test('replacing an emoji with a similar one does not corrupt it', async ({ browser }) => {
+  const p = await pair(browser)
+  try {
+    await grant(p.host, p.guest)
+    const text = async (page: any) => (await snapshot(page)).texts['README.md']
+    // Both emoji start with the same UTF-16 code unit.
+    for (const emoji of ['😀', '😃']) {
+      await editor(p.guest).locator('textarea').focus()
+      await p.guest.keyboard.press('ControlOrMeta+a'); await p.guest.keyboard.insertText(emoji)
+      await expect.poll(() => text(p.guest)).toBe(emoji); await expect.poll(() => text(p.host)).toBe(emoji)
+    }
+    await append(p.guest, 'still editable'); await expect.poll(() => text(p.host)).toBe('😃still editable')
+  } finally { await p.close() }
+})
 test('typing after remote updates supports native newline and local undo', async ({ browser }) => {
   const p = await pair(browser)
   try {
