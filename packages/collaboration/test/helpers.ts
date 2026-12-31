@@ -10,7 +10,7 @@ type ProtocolMessage = {
   presencePending?: boolean
   members?: NonNullable<ProtocolMessage['member']>[]
   from?: string
-  peerKey?: import('node:crypto').JsonWebKey
+  peerKey?: import('node:crypto').webcrypto.JsonWebKey
   payload?: string
   signature?: string
   id?: string

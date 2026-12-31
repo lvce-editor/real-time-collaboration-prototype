@@ -45,7 +45,7 @@ export function parsePreviewState(value: any, files: readonly string[]): Preview
 export function parsePreviewEvent(value: any): PreviewEvent {
   if (!value || !isId(value.id) || !isPreviewEventMethod(value.method)) throw new Error('Invalid preview event')
   const { id, method, args } = value
-  if (!Array.isArray(args) || !args.length || args.length > 4 || typeof args[0] !== 'string') throw new Error('Invalid preview event')
+  if (!Array.isArray(args) || !args.length || args.length > 6 || typeof args[0] !== 'string') throw new Error('Invalid preview event')
   if (!args.every(arg => (typeof arg === 'string' && arg.length <= 10_000) || (typeof arg === 'number' && Number.isFinite(arg)))) throw new Error('Invalid preview event')
   return { id, method, args }
 }

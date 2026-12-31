@@ -8,6 +8,6 @@
   },
   "devDependencies": {
     "esbuild": "0.28.2",
-    "@lvce-editor/static-server": "0.118.22"
+    "@lvce-editor/static-server": "0.131.12"
   }
 }

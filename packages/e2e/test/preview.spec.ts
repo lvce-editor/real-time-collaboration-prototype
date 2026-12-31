@@ -49,16 +49,16 @@ test('opening the HTML preview opens it for the invited user and both play on on
   } finally { await p.close() }
 })
 test('page scripts run only for the host', async ({ browser }) => {
-  const files = { 'index.html': '<html><body><img src="x" onerror="globalThis.leaked = 1"><p class="runs"></p><button class="count" onclick="count()">0</button><script>fetch("/favicon.ico?script-ran"); document.querySelector(".runs").textContent = "ran"; let n = 0; function count() { document.querySelector(".count").textContent = String(++n) }</script></body></html>' }
+  const files = { 'index.html': '<html><body><img src="x" onerror="globalThis.leaked = 1"><p class="runs"></p><button class="count" onclick="count()">0</button><script>console.log("script-ran"); document.querySelector(".runs").textContent = "ran"; let n = 0; function count() { document.querySelector(".count").textContent = String(++n) }</script></body></html>' }
   const p = await game(browser, files)
   try {
-    const requests = { host: 0, guest: 0 }
-    for (const name of ['host', 'guest'] as const) p[name === 'host' ? 'hc' : 'gc'].on('request', (request: any) => { if (request.url().includes('script-ran')) requests[name]++ })
+    const runs = { host: 0, guest: 0 }
+    for (const name of ['host', 'guest'] as const) p[name].on('console', message => { if (message.text().includes('script-ran')) runs[name]++ })
     await toggle(p.host)
     await expect(view(p.guest).locator('.runs')).toHaveText('ran')
     await view(p.guest).locator('.count').click()
     await expect(view(p.host).locator('.count')).toHaveText('1'); await expect(view(p.guest).locator('.count')).toHaveText('1')
-    expect(requests).toEqual({ host: 1, guest: 0 })
+    expect(runs).toEqual({ host: 1, guest: 0 })
     expect(p.host.workers().some((worker: any) => worker.url().includes('preview-sandbox-worker'))).toBe(true)
     expect(await p.guest.evaluate(() => (globalThis as any).leaked)).toBeUndefined()
     expect(await view(p.guest).locator('script, [onclick], [onerror]').count()).toBe(0)

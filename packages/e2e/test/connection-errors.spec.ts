@@ -57,7 +57,10 @@ test('joining during an outage fails visibly and succeeds when retried', async (
     const page = await context.newPage()
     await page.goto(`${network.url}/${new URL(owner.invitation).hash}`); await ready(page)
     // The workbench must have started: it cannot load its own workers offline.
-    await expect.poll(() => page.workers().some(worker => worker.url().endsWith('/fileSystemWorkerMain.js'))).toBe(true)
+    const loaded = () => page.workers().map(worker => worker.url().split('/').at(-1))
+    await expect.poll(loaded).toEqual(expect.arrayContaining(['fileSystemWorkerMain.js', 'textMeasurementWorkerMain.js']))
+    await expect(page.locator('.TitleBar').getByText('File', { exact: true })).toBeVisible()
+    await expect(page.locator('.Explorer')).toBeVisible()
     network.cut()
     await expect(action(page, 'Join project', { name: 'Guest' })).rejects.toThrow('Failed to fetch')
     expect(await snapshot(page)).toMatchObject({ connected: false, invitation: '' })

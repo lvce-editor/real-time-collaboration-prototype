@@ -1,12 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { stripTypeScriptTypes } from 'node:module'
 import vm from 'node:vm'
 import { gzipSync } from 'node:zlib'
-import ts from 'typescript'
 
 const source = await readFile(new URL('../src/transport-worker.ts', import.meta.url), 'utf8')
-const script = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
+const script = stripTypeScriptTypes(source)
 function deferred() {
   let resolve!: () => void
   const promise = new Promise<void>(r => { resolve = r })

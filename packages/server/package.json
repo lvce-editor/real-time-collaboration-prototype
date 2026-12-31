@@ -5,6 +5,6 @@
   "type": "module",
   "dependencies": {
     "@lvce-editor/real-time-collaboration": "0.1.0",
-    "@lvce-editor/server": "0.118.22"
+    "@lvce-editor/server": "0.131.12"
   }
 }

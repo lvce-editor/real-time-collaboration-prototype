@@ -25,7 +25,7 @@ export async function append(page: Page, text: string) {
 }
 export async function openFile(page: Page, file: string) {
   await page.evaluate(async file => {
-    const url = '/56b33a7/packages/renderer-process/dist/rendererProcessMain.js'
+    const url = '/6803dac/packages/renderer-process/dist/rendererProcessMain.js'
     const runtime = await import(url)
     await runtime.executeCommand('Collaboration.openFile', `memfs:///collaboration/${file}`)
   }, file)
@@ -58,7 +58,7 @@ export const texts = async (page: Page): Promise<Record<string, string>> => (awa
 export const logOf = async (page: Page): Promise<string> => (await snapshot(page)).log
 // State of the visible native editor, including rows that are not rendered.
 export const nativeState = (page: Page): Promise<{ file: string; text: string; caret: [number, number] }> => page.evaluate(async () => {
-  const url = '/56b33a7/packages/renderer-process/dist/rendererProcessMain.js'
+  const url = '/6803dac/packages/renderer-process/dist/rendererProcessMain.js'
   const { executeCommand } = await import(url)
   const uid = Number(document.querySelector<HTMLElement>('.Editor[data-uid]')!.dataset.uid)
   const { uri } = (await executeCommand('Collaboration.editors')).find((e: any) => e.uid === uid)

@@ -83,6 +83,11 @@ test('published collaboration demo shows four participants collaborating for one
       await page.goto(invitation); await action(page, 'Join project', { name }); await joined(page); await grant(host, page)
     }
     await action(host, 'Show Output')
+    // Make room for every line of the session above the output.
+    const sash = host.locator('.SashPanel'), { x, y, width } = (await sash.boundingBox())!
+    await host.mouse.move(x + width / 2, y + 1); await host.mouse.down()
+    await host.mouse.move(x + width / 2, y + 240, { steps: 5 }); await host.mouse.up()
+    await expect.poll(async () => (await sash.boundingBox())!.y).toBeGreaterThan(y + 200)
     await append(host, 'Host: welcome to our shared session.\n')
     const started = Date.now()
     for (let round = 0; round < 12; round++) {
