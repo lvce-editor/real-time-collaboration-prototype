@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { action, converged, editor, group, host, joined, joins, logOf, paused, ready, rejoined, snapshot, texts, type } from './workbench.ts'
+import { collaborationWorker, action, converged, editor, group, host, joined, joins, logOf, paused, ready, rejoined, snapshot, texts, type } from './workbench.ts'
 import { faultyNetwork, startServer } from './network.ts'
 
 test.setTimeout(60_000)
@@ -62,7 +62,7 @@ test('joining during an outage fails visibly and succeeds when retried', async (
     await expect(page.locator('.TitleBar').getByText('File', { exact: true })).toBeVisible()
     await expect(page.locator('.Explorer')).toBeVisible()
     network.cut()
-    await expect(action(page, 'Join project', { name: 'Guest' })).rejects.toThrow('Failed to fetch')
+    await expect(action(page, 'Join project', { name: 'Guest' })).rejects.toThrow('The collaboration server cannot be reached')
     expect(await snapshot(page)).toMatchObject({ connected: false, invitation: '' })
     network.restore()
     await action(page, 'Join project', { name: 'Guest' }); await joined(page)
@@ -88,8 +88,7 @@ test('a malformed update is rejected and the writer recovers', async ({ browser 
   const g = await group(browser, ['Writer'])
   try {
     const writer = g.guests.Writer, before = await joins(writer), untouched = await texts(g.host)
-    const transport = writer.workers().find(worker => worker.url().endsWith('/transport-worker.js'))!
-    await transport.evaluate(() => (globalThis as any).onmessage({ data: { type: 'send', message: { type: 'update', update: 'AQIDBAUG', sequence: 999 } } }))
+    await collaborationWorker(writer).evaluate(() => (globalThis as any).collaborationSession.transmit({ type: 'update', update: 'AQIDBAUG', sequence: 999 }))
     await rejoined(writer, before)
     expect(await logOf(writer)).toContain('Server rejected operation')
     expect(await converged(g.all)).toEqual(untouched)

@@ -27,7 +27,7 @@ export async function openFile(page: Page, file: string) {
   await page.evaluate(async file => {
     const url = '/6803dac/packages/renderer-process/dist/rendererProcessMain.js'
     const runtime = await import(url)
-    await runtime.executeCommand('Collaboration.openFile', `memfs:///collaboration/${file}`)
+    await runtime.executeCommand('Main.openUri', `memfs:///collaboration/${file}`)
   }, file)
   await expect(page.getByRole('tab').filter({ hasText: file.split('/').at(-1)! }).first()).toBeVisible()
   await expect(editor(page).locator('textarea')).toBeVisible()
@@ -57,14 +57,14 @@ export const documentText = (page: Page) => editor(page).locator('.EditorRow').e
 export const texts = async (page: Page): Promise<Record<string, string>> => (await snapshot(page)).texts
 export const logOf = async (page: Page): Promise<string> => (await snapshot(page)).log
 // State of the visible native editor, including rows that are not rendered.
-export const nativeState = (page: Page): Promise<{ file: string; text: string; caret: [number, number] }> => page.evaluate(async () => {
-  const url = '/6803dac/packages/renderer-process/dist/rendererProcessMain.js'
-  const { executeCommand } = await import(url)
-  const uid = Number(document.querySelector<HTMLElement>('.Editor[data-uid]')!.dataset.uid)
-  const { uri } = (await executeCommand('Collaboration.editors')).find((e: any) => e.uid === uid)
-  const { text, selections } = await executeCommand('Collaboration.state', uid)
+export async function nativeState(page: Page): Promise<{ file: string; text: string; caret: [number, number] }> {
+  const uid = await page.evaluate(() => Number(document.querySelector<HTMLElement>('.Editor[data-uid]')!.dataset.uid))
+  // Only extensions can ask the editor worker.
+  const documents: any[] = await collaborationWorker(page).evaluate(() => (globalThis as any).collaborationSession.workbench.execute('TextDocument.getOpen'))
+  const { uri, text, editors } = documents.find(document => document.editors.some((editor: any) => editor.uid === uid))
+  const { selections } = editors.find((editor: any) => editor.uid === uid)
   return { file: uri.slice('memfs:///collaboration/'.length), text, caret: [selections[2], selections[3]] }
-})
+}
 export const occurrences = (text: string, part: string): number => text.split(part).length - 1
 // Every replica and every visible native editor holds the same project, nothing
 // is left to acknowledge, and each contribution exists exactly once.
@@ -145,3 +145,5 @@ export async function createFile(page: Page, name: string) {
   await expect(tab(page, name)).toBeVisible()
   await expect.poll(async () => (await nativeState(page)).file).toBe(name)
 }
+// The worker of the collaboration extension. Its session can send what the interface never would.
+export const collaborationWorker = (page: Page) => page.workers().find(worker => worker.url().endsWith('/collaborationMain.js'))!

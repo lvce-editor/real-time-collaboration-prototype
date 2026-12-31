@@ -1,95 +1,120 @@
 import { performance, monitorEventLoopDelay } from 'node:perf_hooks'
-import { gunzipSync } from 'node:zlib'
 import { WebSocket } from 'ws'
 import * as Y from 'yjs'
+import { decodeFrame, encodeFrame } from '@lvce-editor/collaboration-relay/frames'
+import { decodeBytes, decodeMessage, encodeBytes, encodeMessage, type Message } from '@lvce-editor/real-time-collaboration/messages'
 import { benchmarkFixture } from './fixture.ts'
-import { encode, decode, type Credentials } from '@lvce-editor/real-time-collaboration/server'
+
 const count = Number(process.argv[2]), started = performance.now()
 const connectBatch = Number(process.env.BENCHMARK_CONNECT_BATCH ?? 20)
 if (!Number.isInteger(connectBatch) || connectBatch < 1 || connectBatch > 1000) throw new Error('Invalid connection batch')
 const f = await benchmarkFixture(process.env.BENCHMARK_PROCESSES === 'separate')
-const credentials = f.credentials
 const delay = monitorEventLoopDelay({ resolution: 20 }); delay.enable()
 const cpu = process.cpuUsage()
-type BenchmarkClient = { socket: WebSocket; doc: Y.Doc; auth: Credentials }
-const clients: BenchmarkClient[] = [], sent = new Map<string, number>(), latency: number[] = []
-let connected = 0, deliveries = 0, peakRss = 0, editStarted = 0, unexpectedCloses = 0, receivedBytes = 0, receivedFrames = 0, peakHeap = 0
+type Guest = { id: string; doc: Y.Doc; send: (message: Message) => void; onMessage: (message: Message) => void }
+const guests: Guest[] = [], sent = new Map<string, number>(), arrived = new Map<string, number[]>(), latency: number[] = []
+// The host is a participant as well.
+let connected = 1, received = 0, peakRss = 0, unexpectedCloses = 0, receivedBytes = 0, receivedFrames = 0, peakHeap = 0
 let finishing = false
-// Protocol load generators share immutable decoded presence frames within this
-// process. The bounded cache avoids measuring repeated JSON/gzip decoding as
-// server capacity; every byte still traverses every real WebSocket. Browser
-// processes do not share this cache, so this is explicitly not a browser limit.
-const rosterCache = new Map<number, any>(), presenceCache = new Map<number, any>()
-function parse(raw: Buffer, binary: boolean) {
-  if (!binary) return JSON.parse(raw.toString())
-  const id = raw.readDoubleBE()
-  if (rosterCache.has(id)) return rosterCache.get(id)
-  if (presenceCache.has(id)) return presenceCache.get(id)
-  const message = JSON.parse(gunzipSync(raw.subarray(8)).toString())
-  const cache = message.type === 'roster' ? rosterCache : presenceCache
-  cache.set(id, message)
-  const limit = message.type === 'roster' ? 8 : 128
-  if (cache.size > limit) cache.delete(cache.keys().next().value!)
+// The guests share decoded compressed messages within this process. The bounded
+// cache avoids measuring repeated gzip and JSON decoding as server capacity;
+// every byte still traverses every real WebSocket. Browsers do not share this
+// cache, so this is explicitly not a browser limit.
+const decoded = new Map<string, Message | Promise<Message>>()
+function decode(payload: Uint8Array): Message | Promise<Message> {
+  if (payload[0] === 0) return decodeMessage(payload)
+  // A gzip stream ends with its checksum and length.
+  const key = `${payload.length}:${Buffer.from(payload.subarray(-8)).toString('hex')}`
+  const known = decoded.get(key)
+  if (known) return known
+  const message = decodeMessage(payload)
+  decoded.set(key, message)
+  if (decoded.size > 64) decoded.delete(decoded.keys().next().value!)
   return message
 }
 const progress = () => {
   const memory = process.memoryUsage()
   peakRss = Math.max(peakRss, memory.rss); peakHeap = Math.max(peakHeap, memory.heapUsed)
-  return ({ count, connected, connectBatch, setupMs: Math.round(performance.now() - started), peakRssBytes: peakRss, peakHeapBytes: peakHeap, unexpectedCloses, receivedBytes, receivedFrames, eventLoopP95Ms: delay.percentile(95) / 1e6, eventLoopMaxMs: delay.max / 1e6, cpuMs: (process.cpuUsage(cpu).user + process.cpuUsage(cpu).system) / 1000, ...f.metrics() })
+  return { count, connected, connectBatch, setupMs: Math.round(performance.now() - started), peakRssBytes: peakRss, peakHeapBytes: peakHeap, unexpectedCloses, receivedBytes, receivedFrames, eventLoopP95Ms: delay.percentile(95) / 1e6, eventLoopMaxMs: delay.max / 1e6, cpuMs: (process.cpuUsage(cpu).user + process.cpuUsage(cpu).system) / 1000, ...f.metrics() }
 }
 const monitor = setInterval(() => process.send?.(progress()), 1000)
-async function connect(auth: Credentials): Promise<BenchmarkClient> {
-  return new Promise<BenchmarkClient>((resolve, reject) => {
-    const socket = new WebSocket(f.url.replace('http', 'ws') + '/collaboration')
-    const doc = new Y.Doc()
-    const client = { socket, doc, auth }
-    socket.on('open', () => socket.send(JSON.stringify({ type: 'hello', ...auth, presence: 'batched' })))
+function connect(index: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(f.url), doc = new Y.Doc()
+    const guest: Guest = {
+      id: '', doc, onMessage: () => {},
+      // Messages of this size are never compressed.
+      send: message => socket.send(encodeFrame({ to: 'owner' }, encodeMessage(message) as Uint8Array)),
+    }
+    const receive = (message: Message): void => {
+      if (message.type === 'snapshot') Y.applyUpdate(doc, decodeBytes(message.update))
+      if (message.type === 'roster') { connected++; guests.push(guest); resolve() }
+      if (message.type === 'update') {
+        Y.applyUpdate(doc, decodeBytes(message.update)); received++
+        const at = Date.now(), sentAt = sent.get(message.update)
+        if (sentAt !== undefined) latency.push(at - sentAt)
+        else if (arrived.has(message.update)) arrived.get(message.update)!.push(at)
+        else arrived.set(message.update, [at])
+      }
+      if (message.type === 'error') reject(new Error(message.message))
+      guest.onMessage(message)
+    }
+    let pending: Promise<void> | undefined
+    socket.on('open', () => socket.send(JSON.stringify({ type: 'join', room: f.session })))
     socket.on('error', reject)
     socket.on('close', (code, reason) => { if (!finishing) { unexpectedCloses++; reject(new Error(`Unexpected close ${code}: ${reason}`)) } })
     socket.on('message', (raw, binary) => {
       const bytes = raw as Buffer
       receivedFrames++; receivedBytes += bytes.length
-      const message = parse(bytes, binary)
-      if (message.type === 'snapshot') { Y.applyUpdate(doc, decode(message.update)); if (!message.presencePending) { connected++; clients.push(client); resolve(client) } }
-      if (message.type === 'roster') { connected++; clients.push(client); resolve(client) }
-      if (message.type === 'update') {
-        Y.applyUpdate(doc, decode(message.update)); deliveries++
-        const sentAt = sent.get(message.update)
-        if (sentAt !== undefined) latency.push(performance.now() - sentAt)
+      if (!binary) {
+        const message = JSON.parse(bytes.toString())
+        if (message.type === 'welcome') { guest.id = message.id; guest.send({ type: 'hello', name: `User ${index}` }) }
+        else if (message.type === 'error') reject(new Error(message.message))
+        return
       }
-      if (message.type === 'error') reject(new Error(message.message))
+      const message = decode(decodeFrame(bytes).payload)
+      if (!pending && !(message instanceof Promise)) { receive(message); return }
+      const next: Promise<void> = (pending ?? Promise.resolve()).then(async () => receive(await message)).catch(reject)
+      pending = next
+      void next.then(() => { if (pending === next) pending = undefined })
     })
   })
 }
 try {
-  await connect(credentials)
-  for (let i = 1; i < count; i += connectBatch) await Promise.all((await f.join(i, Math.min(connectBatch, count - i))).map(connect))
+  for (let i = 1; i < count; i += connectBatch) await Promise.all(Array.from({ length: Math.min(connectBatch, count - i) }, (_, j) => connect(i + j)))
   const setupMs = performance.now() - started
-  const writers = Math.min(10, count)
-  // Set permissions through the authoritative host connection, then await each
-  // writer's role event before producing concurrent edits.
-  for (let i = 1; i < writers; i++) {
+  const writers = Math.min(10, count), writing = guests.slice(0, writers - 1)
+  // The host grants write access, and each writer learns it before all of them edit at once.
+  for (const guest of writing) {
     await new Promise<void>(resolve => {
-      const writer = clients[i]!
-      const listener = (raw: Buffer, binary: boolean) => { const m = parse(raw, binary); if (m.type === 'member' && m.member.id === writer.auth.id && m.member.role === 'writer') { writer.socket.off('message', listener); resolve() } }
-      writer.socket.on('message', listener)
-      clients[0]!.socket.send(JSON.stringify({ type: 'permission', id: writer.auth.id, role: 'writer' }))
+      guest.onMessage = message => {
+        if ((message.type === 'member' && message.member.id === guest.id && message.member.role === 'writer')) { guest.onMessage = () => {}; resolve() }
+      }
+      f.grant(guest.id)
     })
   }
-  editStarted = performance.now()
-  for (let i = 0; i < writers; i++) {
-    const c = clients[i]!
-    const listener = (update: Uint8Array) => { const data = encode(update); sent.set(data, performance.now()); c.socket.send(JSON.stringify({ type: 'update', update: data, sequence: i })) }
-    c.doc.once('update', listener)
-    c.doc.getText('benchmark.txt').insert(0, `[writer-${i}]`)
+  const editStarted = performance.now()
+  const hostEdit = f.edit('[writer-0]')
+  for (const [index, { doc, send }] of writing.entries()) {
+    doc.once('update', (update: Uint8Array) => {
+      const data = encodeBytes(update)
+      sent.set(data, Date.now())
+      send({ type: 'update', update: data, sequence: index })
+    })
+    doc.getText('benchmark.txt').insert(0, `[writer-${index + 1}]`)
   }
-  const expected = (count - 1) * writers
-  while (deliveries < expected) await new Promise(resolve => setTimeout(resolve, 10))
+  // Its change can arrive before the host has told what it was.
+  const { sentAt, update } = await hostEdit
+  sent.set(update, sentAt)
+  // Every writer reaches everybody else. The host receives the changes of the guests.
+  const expectedByGuests = (count - 1) * writers - writing.length, expected = expectedByGuests + writing.length
+  while (received < expectedByGuests) await new Promise(resolve => setTimeout(resolve, 10))
   const editMs = performance.now() - editStarted
-  const text = await f.text()
-  const converged = connected === count && deliveries === expected && unexpectedCloses === 0 && clients.every(c => c.doc.getText('benchmark.txt').toString() === text) && Array.from({ length: writers }, (_, i) => `[writer-${i}]`).every(marker => text.includes(marker))
-  peakRss = Math.max(peakRss, process.memoryUsage().rss)
+  for (const at of arrived.get(update) ?? []) latency.push(at - sentAt)
+  const { lost, received: receivedByHost, text } = await f.summary()
+  const deliveries = received + receivedByHost
+  const converged = connected === count && deliveries === expected && unexpectedCloses === 0 && !lost && guests.every(({ doc }) => doc.getText('benchmark.txt').toString() === text) && Array.from({ length: writers }, (_, i) => `[writer-${i}]`).every(marker => text.includes(marker))
   latency.sort((a, b) => a - b)
-  process.send?.({ ...progress(), status: converged ? 'passed' : 'failed', reason: converged ? undefined : 'Replica divergence, missing writers or unexpected disconnects', converged, setupMs: Math.round(setupMs), editMs: Math.round(editMs), writers, deliveries, deliveriesPerSecond: Math.round(deliveries / editMs * 1000), p50Ms: Math.round(latency[Math.floor(latency.length * .5)] || 0), p95Ms: Math.round(latency[Math.floor(latency.length * .95)] || 0), peakRssBytes: peakRss })
+  process.send?.({ ...progress(), status: converged ? 'passed' : 'failed', reason: converged ? undefined : 'Replica divergence, missing writers or unexpected disconnects', converged, setupMs: Math.round(setupMs), editMs: Math.round(editMs), writers, deliveries, deliveriesPerSecond: Math.round(deliveries / editMs * 1000), p50Ms: Math.round(latency[Math.floor(latency.length * .5)] || 0), p95Ms: Math.round(latency[Math.floor(latency.length * .95)] || 0) })
 } catch (error) { process.send?.({ ...progress(), status: 'failed', reason: error instanceof Error ? error.message : String(error) }) }
-finally { finishing = true; delay.disable(); clearInterval(monitor); await f.close(); for (const c of clients) c.doc.destroy(); process.disconnect?.() }
+finally { finishing = true; delay.disable(); clearInterval(monitor); await f.close(); for (const { doc } of guests) doc.destroy(); process.disconnect?.() }

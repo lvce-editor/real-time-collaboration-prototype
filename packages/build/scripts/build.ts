@@ -1,18 +1,19 @@
 import { build } from 'esbuild'
 import { copyFile, mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildWorkbench } from '../../server/scripts/workbench-patch.ts'
+import { buildWorkbench } from './workbench-patch.ts'
 
-const collaborationSource = new URL('../../collaboration/src/', import.meta.url)
-const outputDirectory = fileURLToPath(new URL('../../../dist/', import.meta.url))
-await mkdir(outputDirectory, { recursive: true })
+const source = (file: string): string => fileURLToPath(new URL(`../../collaboration/src/${file}`, import.meta.url))
+const output = fileURLToPath(new URL('../../../dist/', import.meta.url))
+await mkdir(output, { recursive: true })
+const extension = join(output, 'extension')
 await build({
-  entryPoints: ['workbench-client.ts', 'transport-worker.ts'].map(file => fileURLToPath(new URL(file, collaborationSource))),
-  bundle: true,
-  format: 'esm',
-  outdir: outputDirectory,
-  sourcemap: true,
-  external: ['node:*', 'electron', 'ws'],
+  entryPoints: { 'collaboration-page': source('page/main.ts'), 'extension/dist/collaborationMain': source('extension/main.ts') },
+  bundle: true, format: 'esm', outdir: output, sourcemap: true, target: 'es2022',
+  // The extension API supports Node as well. A browser never runs those parts.
+  external: ['electron', 'node:*'],
 })
-await buildWorkbench(outputDirectory)
-await copyFile(new URL('workbench.css', collaborationSource), `${outputDirectory}/collaboration.css`)
+await copyFile(source('page/collaboration.css'), join(output, 'collaboration.css'))
+await copyFile(source('extension/extension.json'), join(extension, 'extension.json'))
+await buildWorkbench(output, extension)

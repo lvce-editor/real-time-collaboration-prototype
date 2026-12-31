@@ -24,12 +24,12 @@ async function measure(mode: 'combined' | 'separate', batch: number) {
   return results
 }
 // Retain the original 20-at-a-time single-process diagnostic and its CI gates.
-// Capacity is measured with an independent server and 200-at-a-time ramp.
+// Capacity is measured with independent server and host processes and a 200-at-a-time ramp.
 const mode = process.env.BENCHMARK_PROCESSES
 const batch = Number(process.env.BENCHMARK_CONNECT_BATCH)
 const combinedResults = mode === 'separate' ? [] : await measure('combined', batch || 20)
 const results = mode === 'combined' ? combinedResults : await measure('separate', batch || 200)
-const report = { date: new Date().toISOString(), node: process.version, platform: `${os.platform()} ${os.release()} ${os.arch()}`, cpu: os.cpus()[0]?.model, workload: 'Real loopback WebSockets, one project, complete presence, up to ten concurrent CRDT writers; not full editor/browser clients. Capacity: separate server/load-generator processes, connection ramp 200. Diagnostic: combined process, ramp 20. Each level has a 45 s deadline and 768 MiB JS heap per process (combined: one process; capacity: two). Load generator shares immutable decoded presence using bounded caches; browser processes do not. RSS is not a JS heap limit.', results, combinedResults }
+const report = { date: new Date().toISOString(), node: process.version, platform: `${os.platform()} ${os.release()} ${os.arch()}`, cpu: os.cpus()[0]?.model, workload: 'Real loopback WebSockets, one project, complete presence, up to ten concurrent CRDT writers; not full editor/browser clients. Capacity: separate processes for the relay server, the host who owns the project, and the guests; connection ramp 200. Diagnostic: combined process, ramp 20. Each level has a 45 s deadline and 768 MiB JS heap per process (combined: one process; capacity: three). The guests share decoded compressed messages using a bounded cache; browser processes do not. RSS is not a JS heap limit.', results, combinedResults }
 const output = fileURLToPath(new URL('../../benchmark/results.json', import.meta.url))
 await mkdir(dirname(output), { recursive: true })
 await writeFile(output, JSON.stringify(report, null, 2) + '\n')

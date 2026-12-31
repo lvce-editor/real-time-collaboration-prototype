@@ -36,27 +36,3 @@ export function positionAt(text: string, offset: number): [number, number] {
   const lines = text.slice(0, Math.max(0, Math.min(offset, text.length))).split('\n')
   return [lines.length - 1, lines.at(-1)!.length]
 }
-
-export function relativeSelections(text: Y.Text, selections: number[]): Y.RelativePosition[] {
-  const value = text.toString()
-  const result = []
-  for (let i = 0; i < selections.length; i += 2) result.push(Y.createRelativePositionFromTypeIndex(text, offsetAt(value, selections[i], selections[i + 1])))
-  return result
-}
-
-export function resolveSelections(text: Y.Text, positions: Y.RelativePosition[]): number[] {
-  return positions.flatMap(position => {
-    const absolute = Y.createAbsolutePositionFromRelativePosition(position, text.doc!)
-    return positionAt(text.toString(), absolute?.type === text ? absolute.index : 0)
-  })
-}
-
-// One queue owns both native commands and incoming authority messages. Capturing
-// the owner in each callback prevents commands for a disposed file from running.
-export function createQueue(onError: (error: unknown) => void) {
-  let pending = Promise.resolve()
-  return (operation: () => void | Promise<void>): Promise<void> => {
-    pending = pending.then(operation).catch(onError)
-    return pending
-  }
-}

@@ -3,7 +3,7 @@ import { constants, watch, type FSWatcher, type Stats } from 'node:fs'
 import { access, chmod, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import * as Y from 'yjs'
-import { applyLocalText } from './native/binding.ts'
+import { applyLocalText } from './binding.ts'
 import { canAddProjectFile, isProjectPath, maxProjectFiles, maxProjectLength, sampleFiles } from './project-files.ts'
 
 /** The live session, which stays the authority while participants edit. */

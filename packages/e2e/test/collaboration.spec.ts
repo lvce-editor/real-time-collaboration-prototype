@@ -2,7 +2,7 @@ import { test, expect, chromium } from '@playwright/test'
 import { copyFile, mkdir, readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { action, append, documentText, editor, grant, joined, openFile, pair, pairAcross, ready, revoke, snapshot } from './workbench.ts'
+import { collaborationWorker, action, append, documentText, editor, grant, joined, openFile, pair, pairAcross, ready, revoke, snapshot } from './workbench.ts'
 
 test('complete LVCE workbench exposes collaboration through its command palette and Output', async ({ page }) => {
   await page.goto('/'); await ready(page)
@@ -175,10 +175,12 @@ test('hosting while the workbench still starts connects only once', async ({ pag
   let release = () => {}
   const loaded = new Promise<void>(resolve => { release = resolve })
   await page.route('**/api/config', async route => { await loaded; await route.continue() })
-  await page.goto('/'); await action(page, 'Host project', { name: 'Host' }); await joined(page)
+  await page.goto('/')
+  const hosting = action(page, 'Host project', { name: 'Host' })
+  await expect(page.locator('.Main')).toBeVisible()
+  release(); await hosting; await joined(page)
   const roster = async () => (await snapshot(page)).log.split('Participants changed').length
   const before = await roster()
-  const response = page.waitForResponse('**/api/config'); release(); await response
   await page.waitForTimeout(1_500)
   expect(await roster()).toBe(before)
   expect((await snapshot(page)).log.split('Joined collaboration')).toHaveLength(2)
@@ -293,10 +295,9 @@ test('rejected native edits are discarded on authoritative reconnect', async ({ 
   const p = await pair(browser)
   try {
     await grant(p.host, p.guest)
-    const transport = p.guest.workers().find((w: any) => w.url().endsWith('/transport-worker.js'))
-    await transport.evaluate(() => {
-      const post = globalThis.postMessage.bind(globalThis)
-      globalThis.postMessage = data => { if (data.type === 'message' && data.message.type === 'member' && data.message.member.role === 'reader') return; post(data) }
+    await collaborationWorker(p.guest).evaluate(() => {
+      const session = (globalThis as any).collaborationSession, receive = session.receive.bind(session)
+      session.receive = (message: any) => { if (message.type !== 'member' || message.member.role !== 'reader') receive(message) }
     })
     await revoke(p.host, p.guest)
     const id = (await snapshot(p.guest)).self.id

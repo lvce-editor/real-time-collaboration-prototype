@@ -1,9 +1,11 @@
 // What the user is told about their own access and about the requests of others.
 // Everything here is derived from the authoritative state, so a reconnect or a
 // change made elsewhere cannot leave an outdated message behind.
-export type Member = { id: string; name: string; role: 'host' | 'writer' | 'reader'; color: string; online: boolean; requested: boolean }
+import type { Member } from './messages.ts'
+
 // `connecting` is the first connection, `offline` a lost one that is retried.
-export type Phase = 'idle' | 'connecting' | 'online' | 'offline' | 'replaced' | 'ended'
+// `waiting` means that the project cannot be read before its host returns.
+export type Phase = 'idle' | 'connecting' | 'waiting' | 'online' | 'offline' | 'replaced' | 'ended'
 export type AccessChange = 'granted' | 'declined' | 'revoked'
 export type NoticeAction = { id: string; label: string; args?: Record<string, unknown> }
 export type Notice = { key: string; text: string; actions: NoticeAction[]; timeout?: number }
@@ -11,18 +13,13 @@ export type StatusItem = { icon: string; text: string; tooltip: string }
 export type AccessView = {
   phase: Phase
   development: boolean
+  /** The host decides about every change, so nobody can edit without them. */
+  hostAway?: boolean
   self: Member | undefined
   members: readonly Member[]
   /** Ids of requesting members, first request first. */
   arrivals?: readonly string[]
 }
-
-// Commands that change text. Selecting, scrolling and copying are not attempts to edit.
-const editCommand = /\.(type|paste|cut|delete|insert|indent|unindent|unIndent|handleTab|handleBeforeInput|composition(Start|Update)|undo|redo|copyLine|moveLine|toggle(Line|Block)?Comment|format|organizeImports|sortLines|brace|tabCompletion|openCompletion|openRename|openCodeGenerator|openColorPicker|acceptMergeConflict|replaceRange|setText|setEndOfLine|setIndentation|applyEdit|applyDocumentEdits|applyWorkspaceEdit)/
-export const isEditCommand = (command: string): boolean => editCommand.test(command)
-// Read-only participants may run these. Any other command stays blocked.
-const readCommand = /\.(cursor|select|copy$|cancelSelection|goToBracket|handle(Mouse|Pointer|ScrollBar|Wheel|Focus|Blur|KeyUp)|resize)/
-export const isReadCommand = (command: string): boolean => readCommand.test(command)
 
 // Typed characters never reach the editor commands, because the input is read-only.
 export function isTypedText(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'getModifierState'>): boolean {
@@ -57,6 +54,7 @@ export function accessNotice(view: AccessView, change?: AccessChange): Notice | 
   if (phase === 'offline') return { key, text: 'Connection lost. Editing is paused until you are reconnected.', actions: [] }
   if (phase !== 'online' || !self) return undefined
   const host = hostOf(view), name = host?.name ?? 'The host'
+  if (self.role === 'writer' && view.hostAway) return { key, text: `${name} is offline. Editing is paused until they return.`, actions: [] }
   if (self.role === 'writer') return change === 'granted' ? { key, text: `${name} gave you write access. You can edit now.`, actions: [], timeout: 6000 } : undefined
   if (self.role !== 'reader') return undefined
   if (development && !host?.online) return { key, text: `You have read-only access. ${hostGone}`, actions: [] }
@@ -84,6 +82,7 @@ export function requestNotice(view: AccessView, dismissed: ReadonlySet<string>):
 }
 
 export function sessionNotice({ phase, development }: AccessView): Notice | undefined {
+  if (phase === 'waiting') return { key: 'session', text: 'The host is offline. The project opens as soon as they return.', actions: [] }
   if (phase === 'replaced') return { key: 'session', text: 'This session was opened in another window. Editing is paused here.', actions: [] }
   if (phase === 'ended') {
     return development
@@ -99,6 +98,7 @@ export function statusItem(view: AccessView): StatusItem {
   switch (phase) {
     case 'idle': return { icon: 'MaskIconAccount', text: 'Collaborate', tooltip: 'Host or join a shared project' }
     case 'connecting': return { icon: 'MaskIconSync', text: 'Connecting', tooltip: 'Collaboration: connecting to the session' }
+    case 'waiting': return { icon: 'MaskIconSync', text: 'Waiting for the host', tooltip: 'Collaboration: the project opens as soon as the host returns' }
     case 'offline': return { icon: 'MaskIconWarning', text: 'Reconnecting', tooltip: 'Collaboration: connection lost, editing is paused' }
     case 'replaced': return { icon: 'MaskIconWarning', text: 'Open elsewhere', tooltip: 'Collaboration: this session is open in another window' }
     case 'ended': return { icon: 'MaskIconWarning', text: 'Session ended', tooltip: `Collaboration: this session is no longer available. ${more}` }
@@ -110,6 +110,7 @@ export function statusItem(view: AccessView): StatusItem {
     const detail = waiting ? `${waiting} ${waiting === 1 ? 'request' : 'requests'}` : `${online} online`
     return { icon: 'MaskIconAccount', text: `${self.name}: Host, ${detail}`, tooltip: `Collaboration: you are the host. ${waiting ? `Requests for write access: ${waiting}. ` : ''}${more}` }
   }
+  if (self.role === 'writer' && view.hostAway) return { icon: 'MaskIconWarning', text: `${self.name}: Paused, host offline`, tooltip: `Collaboration: editing is paused until the host returns. ${more}` }
   if (self.role === 'writer') return { icon: 'MaskIconEdit', text: `${self.name}: Can edit`, tooltip: `Collaboration: you can edit. ${more}` }
   const absent = !hostOf(view)?.online
   const detail = absent ? ', host offline' : self.requested ? ', access requested' : ''

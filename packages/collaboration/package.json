@@ -4,23 +4,23 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./server": "./src/session-server.ts",
-    "./project-folder": "./src/project-folder.ts",
-    "./testing": "./test/helpers.ts"
+    "./authority": "./src/authority.ts",
+    "./connection": "./src/connection.ts",
+    "./messages": "./src/messages.ts",
+    "./folder-session": "./src/node/folder-session.ts",
+    "./project-folder": "./src/project-folder.ts"
   },
   "scripts": {
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.browser.json && tsc --noEmit -p tsconfig.tools.json && tsc --noEmit -p tsconfig.tests.json"
   },
   "dependencies": {
-    "ws": "8.23.4",
-    "yjs": "13.6.33",
-    "@lvce-editor/editor-worker": "19.89.9",
-    "@lvce-editor/rpc": "6.31.0",
-    "@lvce-editor/virtual-dom": "11.27.0",
-    "@lvce-editor/syntax-highlighting-worker": "2.12.0"
+    "@lvce-editor/api": "9.66.1",
+    "@lvce-editor/collaboration-relay": "0.1.0",
+    "yjs": "13.6.33"
   },
   "devDependencies": {
+    "@lvce-editor/static-server": "0.131.12",
     "@types/node": "26.6.12",
     "@types/ws": "8.18.2",
     "typescript": "7.1.2"

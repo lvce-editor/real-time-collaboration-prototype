@@ -9,18 +9,11 @@ import { createServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import * as Y from 'yjs'
+import { createProject } from '../src/authority.ts'
+import { FolderSession } from '../src/node/folder-session.ts'
 import { ProjectFolder } from '../src/project-folder.ts'
-import type { CreateOptions } from '../src/session-server.ts'
-import { client, fixture } from './helpers.ts'
+import { fixture, participant, replicaOf, until } from './helpers.ts'
 
-const until = async (check: () => unknown, message: string, state: () => unknown = () => '') => {
-  const deadline = Date.now() + 10_000
-  while (!await check()) {
-    if (Date.now() > deadline) assert.fail(`Timeout: ${message} ${JSON.stringify(await state())}`)
-    await new Promise(resolve => setTimeout(resolve, 20))
-  }
-}
 // A new session syncs at once, which could save an edit before the test expects it.
 const firstSync = () => new Promise(resolve => setTimeout(resolve, 500))
 const temporaryFolder = async (t: TestContext, files: Record<string, string | Buffer> = {}) => {
@@ -33,31 +26,26 @@ const temporaryFolder = async (t: TestContext, files: Record<string, string | Bu
   }
   return { path, base, read: (file: string) => readFile(join(path, file), 'utf8').catch(() => undefined) }
 }
-const serve = async (t: TestContext, path: string, options: CreateOptions = {}) => {
-  const log: string[] = []
-  const f = await fixture({ development: true, folder: new ProjectFolder(path, message => log.push(message)), ...options })
-  let closed = false
-  const close = async () => { if (!closed) { closed = true; await f.close() } }
-  t.after(close)
-  const request = () => fetch(f.url + '/api/dev', { method: 'POST', body: '{}' })
-  const join = async () => {
-    const response = await request()
-    assert.equal(response.status, 200)
-    const socket = await client(f.url, await response.json())
-    const doc = new Y.Doc()
-    t.after(() => doc.destroy())
-    const snapshot = await socket.wait('snapshot')
-    Y.applyUpdate(doc, Buffer.from(snapshot.update, 'base64'))
-    const edit = (file: string, change: (text: Y.Text) => void) => {
-      const before = Y.encodeStateVector(doc)
-      change(doc.getText(file))
-      socket.send({ type: 'update', update: Buffer.from(Y.encodeStateAsUpdate(doc, before)).toString('base64'), sequence: 1 })
-      return socket.wait('ack')
-    }
-    return { ...socket, snapshot, doc, edit }
+const joinProject = async (t: TestContext, url: string, session: string) => {
+  const member = await participant(t, url, session)
+  const snapshot = await member.wait('snapshot'), replica = replicaOf(t, snapshot)
+  const edit = (file: string, change: Parameters<typeof replica.edit>[1]) => {
+    member.send({ type: 'update', update: replica.edit(file, change), sequence: 1 })
+    return member.wait('ack')
   }
-  const session = () => [...f.sessions.values()][0]
-  return { ...f, close, log, request, join, session, text: (file: string) => session().doc.getText(file).toString() }
+  return { ...member, ...replica, snapshot, edit }
+}
+const serve = async (t: TestContext, path: string, { idleMs }: { idleMs?: number } = {}) => {
+  const log: string[] = [], sessions: string[] = []
+  const { url, relay } = await fixture(t)
+  const folder = new ProjectFolder(path, message => log.push(message))
+  const project = new FolderSession({ url, folder, idleMs, onSession: session => sessions.push(session) })
+  let closing: Promise<void> | undefined
+  const close = () => closing ??= project.close()
+  t.after(close)
+  project.start()
+  await until(() => sessions.length === 1, 'session starts')
+  return { url, relay, close, log, sessions, join: () => joinProject(t, url, sessions.at(-1)!), text: (file: string) => project.text(file) }
 }
 
 test('a missing folder receives the sample files', async t => {
@@ -75,12 +63,14 @@ test('existing content is loaded and never replaced by the sample files', async 
   assert.deepEqual(await readdir(folder.path), ['index.html'])
   assert.equal(await folder.read('index.html'), '<h1>Mine</h1>')
 })
-test('first participants arriving together share one session', async t => {
+test('participants arriving together get distinct identities and one host', async t => {
   const folder = await temporaryFolder(t, { 'a.txt': 'a' })
   const f = await serve(t, folder.path)
-  const results = await Promise.all(Array.from({ length: 10 }, async () => (await f.request()).json()))
-  assert.equal(new Set(results.map(x => x.session)).size, 1)
-  assert.equal([...f.session().members.values()].filter(x => x.role === 'host').length, 1)
+  const members = (await Promise.all(Array.from({ length: 10 }, () => f.join()))).map(({ snapshot }) => snapshot.self)
+  assert.deepEqual(new Set(members.map(member => member.name)), new Set(Array.from({ length: 10 }, (_, i) => `user-${i + 1}`)))
+  assert.equal(new Set(members.map(member => member.id)).size, 10)
+  assert.equal(new Set(members.map(member => member.color)).size, 10)
+  assert.deepEqual(members.map(member => member.role).sort(), ['host', ...Array(9).fill('reader')])
 })
 test('edits and created files reach the folder and survive a restart', async t => {
   const folder = await temporaryFolder(t, { 'a.txt': 'a' })
@@ -104,8 +94,8 @@ test('an expired session is saved and the next one reads the folder again', asyn
   const f = await serve(t, folder.path, { idleMs: 50 })
   const host = await f.join()
   await host.edit('a.txt', text => text.insert(1, 'b'))
-  host.socket.close()
-  await until(() => f.sessions.size === 0, 'session expires')
+  host.connection.close()
+  await until(() => f.sessions.length === 2, 'next session starts')
   const next = await f.join()
   assert.equal(next.snapshot.self.role, 'host')
   assert.equal(f.text('a.txt'), 'ab')
@@ -115,8 +105,8 @@ test('changes, new files and new folders on disk reach participants', async t =>
   const f = await serve(t, folder.path)
   const host = await f.join()
   await writeFile(join(folder.path, 'a.txt'), 'one\n2\n')
-  Y.applyUpdate(host.doc, Buffer.from((await host.wait('update', 10_000)).update, 'base64'))
-  assert.equal(host.doc.getText('a.txt').toString(), 'one\n2\n')
+  host.receive(await host.wait('update', 10_000))
+  assert.equal(host.text('a.txt'), 'one\n2\n')
   await mkdir(join(folder.path, 'sub'))
   await writeFile(join(folder.path, 'sub/b.txt'), 'b')
   assert.equal((await host.wait('file', 10_000)).file, 'sub/b.txt')
@@ -237,13 +227,7 @@ test('links and path traversal cannot leave the folder', async t => {
 test('a folder above the project limits is rejected without changing it', async t => {
   const many = await temporaryFolder(t, Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`${i}.txt`, ''])))
   const large = await temporaryFolder(t, { 'a.txt': 'a'.repeat(500_001) })
-  for (const folder of [many, large]) {
-    const f = await serve(t, folder.path)
-    const response = await f.request()
-    assert.equal(response.status, 400)
-    assert.match((await response.json()).error, /Project limit/)
-    assert.equal(f.sessions.size, 0)
-  }
+  for (const { path } of [many, large]) await assert.rejects(async () => createProject(await new ProjectFolder(path, () => {}).load()), /Project limit/)
   assert.equal((await readdir(many.path)).length, 101)
 })
 test('a change on disk above the project limits is ignored and not overwritten', async t => {
@@ -257,17 +241,16 @@ test('a change on disk above the project limits is ignored and not overwritten',
   await f.close()
   assert.equal(await folder.read('a.txt'), large)
 })
-test('hosted projects stay in memory', async t => {
+test('a restarted relay gets a new session of the same folder', async t => {
   const folder = await temporaryFolder(t, { 'a.txt': 'a' })
   const f = await serve(t, folder.path)
-  const host = await client(f.url, f.create('Host', { 'a.txt': 'hosted' }))
-  await host.wait('snapshot')
-  host.send({ type: 'create-file', file: 'hosted.txt' })
-  host.send({ type: 'ping' })
-  await host.wait('pong')
-  await f.close()
-  assert.deepEqual(await readdir(folder.path), ['a.txt'])
-  assert.equal(await folder.read('a.txt'), 'a')
+  await (await f.join()).edit('a.txt', text => text.insert(1, 'b'))
+  // What a restart does: every room is gone, and so are the connections.
+  const [room] = f.relay.rooms.values()
+  f.relay.rooms.clear()
+  for (const { socket } of room.members.values()) socket?.terminate()
+  await until(() => f.sessions.length === 2, 'next session starts')
+  assert.equal((await f.join()).text('a.txt'), 'ab')
 })
 // Windows has no signals: stopping a process there ends it immediately.
 test('stopping the dev server saves pending edits', { skip: process.platform === 'win32' }, async t => {
@@ -282,14 +265,9 @@ test('stopping the dev server saves pending edits', { skip: process.platform ===
   const exited = once(child, 'exit')
   t.after(async () => { child.kill('SIGKILL'); await exited })
   await until(() => fetch(url + '/api/config').then(response => response.ok, () => false), 'server starts')
-  const host = await client(url, await (await fetch(url + '/api/dev', { method: 'POST', body: '{}' })).json())
-  const { update } = await host.wait('snapshot')
-  const doc = new Y.Doc()
-  t.after(() => doc.destroy())
-  Y.applyUpdate(doc, Buffer.from(update, 'base64'))
-  doc.getText('a.txt').insert(1, 'b')
-  host.send({ type: 'update', update: Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64'), sequence: 1 })
-  await host.wait('ack')
+  const { session } = await (await fetch(url + '/api/config')).json()
+  const host = await joinProject(t, url.replace('http', 'ws') + '/collaboration', session)
+  await host.edit('a.txt', text => text.insert(1, 'b'))
   child.kill('SIGINT'); child.kill('SIGINT')
   assert.deepEqual(await exited, [0, null])
   assert.equal(await folder.read('a.txt'), 'ab')

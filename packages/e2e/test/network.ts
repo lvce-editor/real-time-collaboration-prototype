@@ -2,10 +2,11 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { connect, createServer, type AddressInfo, type Socket } from 'node:net'
 import { fileURLToPath } from 'node:url'
+import { port } from '../ports.ts'
 
 // Real TCP faults between one browser and the server. Unlike page-level request
-// interception these reach the WebSocket owned by the transport worker.
-export async function faultyNetwork(target = 3000) {
+// interception these reach the WebSocket owned by the extension worker.
+export async function faultyNetwork(target = port) {
   const links = new Set<{ client: Socket; server: Socket }>()
   let available = true
   const stalled = { up: false, down: false }

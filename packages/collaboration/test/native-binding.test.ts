@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import * as Y from 'yjs'
-import { applyLocalText, localOrigin, relativeSelections, resolveSelections } from '../src/native/binding.ts'
+import { applyLocalText, localOrigin } from '../src/binding.ts'
 
 test('native inserts and deletes converge without echoing remote changes', () => {
   const a = new Y.Doc(), b = new Y.Doc()
@@ -40,17 +40,6 @@ test('edits next to a shared surrogate half keep whole characters', () => {
       assert.equal(remote.getText('file').toString(), after)
     } finally { local.destroy(); remote.destroy() }
   }
-})
-
-test('native selections retain their CRDT anchors through remote multiline edits', () => {
-  const doc = new Y.Doc()
-  try {
-    const text = doc.getText('file')
-    text.insert(0, 'first\nsecond')
-    const selection = relativeSelections(text, [1, 1, 1, 4])
-    doc.transact(() => { text.insert(0, 'new\n'); text.delete(11, 2) }, 'remote')
-    assert.deepEqual(resolveSelections(text, selection), [2, 1, 2, 2])
-  } finally { doc.destroy() }
 })
 
 test('stale editor commands cannot overwrite a newer replica', () => {
