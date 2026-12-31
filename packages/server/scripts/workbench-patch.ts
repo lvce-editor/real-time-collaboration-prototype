@@ -30,6 +30,12 @@ export async function buildWorkbench(output: string) {
     globalThis.lvceCollaboration.localUid(uid, ...args).catch(console.error);
     return;
   }`],
+    ['  preventDefault(event);\n  handleMatchingKeyBinding(identifier);', `  preventDefault(event);
+  if (globalThis.lvceCollaboration && event.target instanceof Element && event.target.closest('.Editor')) {
+    globalThis.lvceCollaboration.keyBinding(identifier);
+    return;
+  }
+  handleMatchingKeyBinding(identifier);`],
     ['const commandMap = {', `const commandMap = {
   'Collaboration.local': (...args) => globalThis.lvceCollaboration.local(...args),
   'Collaboration.action': (...args) => globalThis.lvceCollaboration.action(...args),
@@ -51,25 +57,35 @@ export async function buildWorkbench(output: string) {
     savedState = tabs.length > 0 ? { ...savedState, iframeSrc: tabs[0].iframeSrc, selectedTabIndex: 0, tabs } : undefined;
   }
   const savedTabs = getTabsFromSavedState(savedState);`],
+    // Like the native editor, reconcile$1 applies widget ownership declarations in
+    // the worker. The renderer process rejects them, which would lose the edit.
     ['const commandMap = {', `const isSharedPreviewUrl = url => isHtmlPreviewUrl(url) && decode(url).startsWith('memfs:///collaboration/');
 const commandMap = {
   'Collaboration.raw': async (editor, command, args, preserveFocus) => {
     await actualInvoke(command, editor.uid, ...args);
     const rendered = await renderPendingEditors(editor, preserveFocus);
-    // Widget declarations (Viewlet.setWidgets) and focus (Viewlet.setFocusContext and
-    // friends) are handled by the renderer worker, as its own render path does. The
-    // renderer process has no handler for them, so only the remaining commands go there.
+    // Like the native editor, reconcile$1 applies widget ownership declarations in
+    // the worker, and focus commands (Viewlet.setFocusContext and friends) are applied
+    // by updateDynamicFocusContext. The renderer process has no handler for either,
+    // so only the remaining commands are forwarded.
     const commands = reconcile$1(rendered.commands);
     updateDynamicFocusContext(commands);
     await invoke$K('Viewlet.executeCommands', commands.map(c => typeof c[0] === 'string' && c[0].startsWith('Viewlet.') ? c : ['Viewlet.send', editor.uid, ...c]));
     return { ...rendered, commands };
+  },
+  // Settles once an editor command was applied. Other commands may wait for the
+  // user, for example in a quick pick, and must not hold back later input.
+  'Collaboration.keyBinding': async (identifier) => {
+    const done = handleKeyBinding$1(identifier);
+    if (getKeyBinding(identifier)?.command.startsWith('Editor')) await done;
+    else done.catch(error => console.error(error));
   },
   'Collaboration.state': (uid) => actualInvoke('Collaboration.state', uid),
   'Collaboration.editors': () => Object.values(getAllInstances()).filter(x => x.state?.uri?.startsWith('memfs:///collaboration/') && (x.moduleId === 'Editor' || x.moduleId === 'EditorText')).map(x => x.state),
   'Collaboration.snapshot': async (editor, text, selections) => {
     await actualInvoke('Collaboration.snapshot', editor.uid, text, selections);
     const state = await renderPendingEditors(editor, true);
-    await invoke$K('Viewlet.executeCommands', state.commands.map(c => typeof c[0] === 'string' && c[0].startsWith('Viewlet.') ? c : ['Viewlet.send', editor.uid, ...c]));
+    await invoke$K('Viewlet.executeCommands', reconcile$1(state.commands.map(c => typeof c[0] === 'string' && c[0].startsWith('Viewlet.') ? c : ['Viewlet.send', editor.uid, ...c])));
   },
   'Collaboration.workspace': async (files) => {
     const main = Object.values(getAllInstances()).find(x => x.moduleId === 'Main');

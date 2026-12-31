@@ -259,6 +259,19 @@ test('closing workbench editors releases bindings and reopening retains shared t
   }
   await openFile(page, 'src/main.js'); await expect(editor(page)).toContainText('switch-3')
 })
+test('switching files right after typing keeps every edit', async ({ page }) => {
+  const files = Object.fromEntries(Array.from({ length: 8 }, (_, index) => [`file-${index}.txt`, `${index}\n`]))
+  await page.goto('/'); await action(page, 'Host project', { name: 'Host', files }); await joined(page)
+  for (const file of Object.keys(files)) {
+    await openFile(page, file); await editor(page).locator('textarea').focus()
+    await page.keyboard.press('ControlOrMeta+End'); await page.keyboard.insertText(`[edited ${file}]`)
+  }
+  await expect.poll(async () => {
+    const { texts } = await snapshot(page)
+    return Object.keys(files).filter(file => !texts[file].includes(`[edited ${file}]`))
+  }).toEqual([])
+  expect((await snapshot(page)).log).not.toContain('Collaboration error')
+})
 test('rejected native edits are discarded on authoritative reconnect', async ({ browser }) => {
   const p = await pair(browser)
   try {
@@ -293,6 +306,20 @@ test('replacing an emoji with a similar one does not corrupt it', async ({ brows
     }
     await append(p.guest, 'still editable'); await expect.poll(() => text(p.host)).toBe('😃still editable')
   } finally { await p.close() }
+})
+test('text typed right after navigation and selection keys lands where they point', async ({ page }) => {
+  const file = 'lines.txt', text = async () => (await snapshot(page)).texts[file]
+  await page.goto('/'); await action(page, 'Host project', { name: 'Host', files: { [file]: 'zero\none\ntwo\nthree' } }); await joined(page)
+  await editor(page).locator('textarea').focus()
+  // Deliberately no waiting between keys and text.
+  for (const mark of ['a', 'b', 'c']) for (let line = 1; line <= 3; line++) {
+    await page.keyboard.press('ControlOrMeta+Home')
+    for (let i = 0; i < line; i++) await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('End'); await page.keyboard.insertText(` ${mark}${line}`)
+  }
+  await expect.poll(text).toBe('zero\none a1 b1 c1\ntwo a2 b2 c2\nthree a3 b3 c3')
+  for (const value of ['first', 'second', 'third']) { await page.keyboard.press('ControlOrMeta+a'); await page.keyboard.insertText(value) }
+  await expect.poll(text).toBe('third')
 })
 test('typing after remote updates supports native newline and local undo', async ({ browser }) => {
   const p = await pair(browser)
