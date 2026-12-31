@@ -250,6 +250,19 @@ test('closing workbench editors releases bindings and reopening retains shared t
   }
   await openFile(page, 'src/main.js'); await expect(editor(page)).toContainText('switch-3')
 })
+test('switching files right after typing keeps every edit', async ({ page }) => {
+  const files = Object.fromEntries(Array.from({ length: 8 }, (_, index) => [`file-${index}.txt`, `${index}\n`]))
+  await page.goto('/'); await action(page, 'Host project', { name: 'Host', files }); await joined(page)
+  for (const file of Object.keys(files)) {
+    await openFile(page, file); await editor(page).locator('textarea').focus()
+    await page.keyboard.press('ControlOrMeta+End'); await page.keyboard.insertText(`[edited ${file}]`)
+  }
+  await expect.poll(async () => {
+    const { texts } = await snapshot(page)
+    return Object.keys(files).filter(file => !texts[file].includes(`[edited ${file}]`))
+  }).toEqual([])
+  expect((await snapshot(page)).log).not.toContain('Collaboration error')
+})
 test('rejected native edits are discarded on authoritative reconnect', async ({ browser }) => {
   const p = await pair(browser)
   try {
