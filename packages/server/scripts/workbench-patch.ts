@@ -51,12 +51,14 @@ export async function buildWorkbench(output: string) {
     savedState = tabs.length > 0 ? { ...savedState, iframeSrc: tabs[0].iframeSrc, selectedTabIndex: 0, tabs } : undefined;
   }
   const savedTabs = getTabsFromSavedState(savedState);`],
+    // Like the native editor, reconcile$1 applies widget ownership declarations in
+    // the worker. The renderer process rejects them, which would lose the edit.
     ['const commandMap = {', `const isSharedPreviewUrl = url => isHtmlPreviewUrl(url) && decode(url).startsWith('memfs:///collaboration/');
 const commandMap = {
   'Collaboration.raw': async (editor, command, args, preserveFocus) => {
     await actualInvoke(command, editor.uid, ...args);
     const result = await renderPendingEditors(editor, preserveFocus);
-    await invoke$K('Viewlet.executeCommands', result.commands.map(c => typeof c[0] === 'string' && c[0].startsWith('Viewlet.') ? c : ['Viewlet.send', editor.uid, ...c]));
+    await invoke$K('Viewlet.executeCommands', reconcile$1(result.commands.map(c => typeof c[0] === 'string' && c[0].startsWith('Viewlet.') ? c : ['Viewlet.send', editor.uid, ...c])));
     return result;
   },
   'Collaboration.state': (uid) => actualInvoke('Collaboration.state', uid),
@@ -64,7 +66,7 @@ const commandMap = {
   'Collaboration.snapshot': async (editor, text, selections) => {
     await actualInvoke('Collaboration.snapshot', editor.uid, text, selections);
     const state = await renderPendingEditors(editor, true);
-    await invoke$K('Viewlet.executeCommands', state.commands.map(c => typeof c[0] === 'string' && c[0].startsWith('Viewlet.') ? c : ['Viewlet.send', editor.uid, ...c]));
+    await invoke$K('Viewlet.executeCommands', reconcile$1(state.commands.map(c => typeof c[0] === 'string' && c[0].startsWith('Viewlet.') ? c : ['Viewlet.send', editor.uid, ...c])));
   },
   'Collaboration.workspace': async (files) => {
     const main = Object.values(getAllInstances()).find(x => x.moduleId === 'Main');
