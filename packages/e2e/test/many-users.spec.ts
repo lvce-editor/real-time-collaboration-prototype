@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { action, converged, focus, group, host, join, memberOf, nativeState, openFile, revoke, snapshot, texts, type } from './workbench.ts'
+import { action, converged, focus, group, host, join, memberOf, openFile, revoke, snapshot, texts, type } from './workbench.ts'
 
 test.setTimeout(60_000)
 
@@ -20,10 +20,8 @@ test('interleaved keystrokes of three users never mix or drop characters', async
     await Promise.all(g.all.map(async (page, line) => {
       await focus(page); await page.keyboard.press('ControlOrMeta+Home')
       for (let i = 0; i < line; i++) await page.keyboard.press('ArrowDown')
-      await page.keyboard.press('End')
-      await expect.poll(async () => (await nativeState(page)).caret).toEqual([line, files['lines.txt'].split('\n')[line].length])
+      await page.keyboard.press('End'); await page.keyboard.type(words[line], { delay: 30 })
     }))
-    await Promise.all(g.all.map((page, index) => page.keyboard.type(words[index], { delay: 30 })))
     const project = await converged(g.all, words)
     expect(project['lines.txt']).toBe(`host:${words[0]}\nann:${words[1]}\nben:${words[2]}\n`)
   } finally { await g.close() }

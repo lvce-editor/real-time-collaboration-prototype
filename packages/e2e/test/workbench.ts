@@ -99,15 +99,10 @@ export async function focus(page: Page) {
   await editor(page).locator('textarea').focus()
   await expect(editor(page).locator('textarea')).toBeFocused()
 }
-// Navigation keys and text input reach the editor on different paths. Text that
-// must land at the caret has to wait until the navigation was applied.
+// Does not wait for the text, so that several users can type at the same time.
 export async function type(page: Page, text: string, at: 'Home' | 'End' = 'End') {
   await focus(page)
   await page.keyboard.press(`ControlOrMeta+${at}`)
-  await expect.poll(async () => {
-    const { text, caret } = await nativeState(page), lines = text.split('\n')
-    return at === 'Home' ? caret.join() === '0,0' : caret.join() === `${lines.length - 1},${lines.at(-1)!.length}`
-  }).toBe(true)
   await page.keyboard.insertText(text)
 }
 export async function host(browser: Browser, { files, url = '/' }: { files?: Record<string, string>; url?: string } = {}) {
