@@ -55,9 +55,14 @@ export async function buildWorkbench(output: string) {
 const commandMap = {
   'Collaboration.raw': async (editor, command, args, preserveFocus) => {
     await actualInvoke(command, editor.uid, ...args);
-    const result = await renderPendingEditors(editor, preserveFocus);
-    await invoke$K('Viewlet.executeCommands', result.commands.map(c => typeof c[0] === 'string' && c[0].startsWith('Viewlet.') ? c : ['Viewlet.send', editor.uid, ...c]));
-    return result;
+    const rendered = await renderPendingEditors(editor, preserveFocus);
+    // Widget declarations (Viewlet.setWidgets) and focus (Viewlet.setFocusContext and
+    // friends) are handled by the renderer worker, as its own render path does. The
+    // renderer process has no handler for them, so only the remaining commands go there.
+    const commands = reconcile$1(rendered.commands);
+    updateDynamicFocusContext(commands);
+    await invoke$K('Viewlet.executeCommands', commands.map(c => typeof c[0] === 'string' && c[0].startsWith('Viewlet.') ? c : ['Viewlet.send', editor.uid, ...c]));
+    return { ...rendered, commands };
   },
   'Collaboration.state': (uid) => actualInvoke('Collaboration.state', uid),
   'Collaboration.editors': () => Object.values(getAllInstances()).filter(x => x.state?.uri?.startsWith('memfs:///collaboration/') && (x.moduleId === 'Editor' || x.moduleId === 'EditorText')).map(x => x.state),
