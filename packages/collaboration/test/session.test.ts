@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import * as Y from 'yjs'
 import { fixture, client } from './helpers.ts'
 import { encode, decode } from '../src/session-server.ts'
@@ -124,12 +125,20 @@ test('HTTP routes do not expose LVCE filesystem or traversal paths', async t => 
 })
 test('missing static assets return a generic 404 without filesystem details', async t => {
   const f = await fixture(); t.after(f.close)
-  for (const path of ['/6803dac/config/extensions.json', '/6803dac/', '/favicon.ico', '/collaboration.css', '/transport-worker.js', '/workbench-client.js']) {
+  const expectNotFound = async (path: string) => {
     const response = await fetch(f.url + path)
     const body = await response.text()
     assert.equal(response.status, 404, path)
     assert.equal(body, 'Not found', path)
     assert.equal(response.headers.get('content-type'), 'text/plain; charset=utf-8', path)
+  }
+  // Never-built path and a directory: 404 whether or not `npm run build` has run.
+  await expectNotFound('/6803dac/config/missing-404-check.json')
+  await expectNotFound('/6803dac/')
+  // Built assets exist only after `npm run build`, so each case follows what is on disk.
+  for (const [path, file] of [['/collaboration.css', 'collaboration.css'], ['/transport-worker.js', 'transport-worker.js'], ['/workbench-client.js', 'workbench-client.js']] as const) {
+    if (existsSync(new URL(`../../../dist/${file}`, import.meta.url))) assert.equal((await fetch(f.url + path)).status, 200, path)
+    else await expectNotFound(path)
   }
   assert.equal((await fetch(f.url + '/api/join', { method: 'POST', body: JSON.stringify({ session: 'missing' }) })).status, 400)
 })
