@@ -1,5 +1,5 @@
-// Rules for project files, shared by the server and the workbench client, so
-// that a client never sends a file which the server has to reject.
+// Rules for project files, shared by the authority and the participants, so
+// that nobody sends a file which the authority has to reject.
 export const maxProjectFiles = 100
 export const maxProjectLength = 500_000
 
