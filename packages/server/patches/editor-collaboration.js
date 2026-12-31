@@ -1,4 +1,4 @@
-// Inserted into pinned editor-worker 19.60.2 by patch-editor.js.
+// Inserted into pinned editor-worker 19.89.9 by patch-editor.js.
 // This bypasses editing history for remote snapshots, while retaining LVCE's
 // layout, tokenization, selection and rendering pipeline.
 const collaborationSnapshot = async (id, text, selections) => {
@@ -15,7 +15,7 @@ const collaborationSnapshot = async (id, text, selections) => {
     incrementalEdits: emptyIncrementalEdits,
     invalidStartIndex: 0,
   });
-  set$8(id, before, derived);
+  set$b(id, before, derived);
 };
 const collaborationState = (id) => {
   const editor = getEditor$1(id);

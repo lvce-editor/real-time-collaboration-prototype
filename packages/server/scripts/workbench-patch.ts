@@ -7,7 +7,7 @@ export async function buildWorkbench(output: string) {
   const require = createRequire(import.meta.url)
   const root = dirname(require.resolve('@lvce-editor/static-server/package.json'))
   const config = JSON.parse(await readFile(join(root, 'config.json'), 'utf8'))
-  if (config.version !== '0.118.22' || config.commit !== '56b33a7') throw new Error('Unsupported LVCE workbench artifact')
+  if (config.version !== '0.131.12' || config.commit !== '6803dac') throw new Error('Unsupported LVCE workbench artifact')
   await cp(join(root, 'static'), join(output, 'workbench'), { recursive: true })
   const base = join(output, 'workbench', config.commit, 'packages')
   const replace = async (file: string, patches: [string, string][]) => {
@@ -22,14 +22,15 @@ export async function buildWorkbench(output: string) {
     ['</head>', '<link rel="stylesheet" href="/collaboration.css"><script type="module" src="/workbench-client.js"></script></head>'],
   ])
   const editorFile = join(base, 'editor-worker/dist/editorWorkerMain.js')
-  await writeFile(editorFile, patchEditorSource(await readFile(editorFile, 'utf8'), '19.60.2', await readFile(new URL('../patches/editor-collaboration.js', import.meta.url), 'utf8')))
+  await writeFile(editorFile, patchEditorSource(await readFile(editorFile, 'utf8'), '19.89.9', await readFile(new URL('../patches/editor-collaboration.js', import.meta.url), 'utf8')))
   await replace(join(base, 'renderer-process/dist/rendererProcessMain.js'), [
-    ['const platform = Remote;', 'const platform = Web;'],
-    ['const send = (method, uid, ...args) => {', `const send = (method, uid, ...args) => {
-  if (method === 'Viewlet.executeViewletCommand' && get$b(uid)?.state?.$Viewlet?.classList.contains('Editor') && globalThis.lvceCollaboration && !['handleFocus', 'handleBlur', '__renderPending'].includes(args[0])) {
-    globalThis.lvceCollaboration.localUid(uid, ...args).catch(console.error);
-    return;
-  }`],
+    ['const platform = getPlatform();', 'const platform = Web;'],
+    // After the scroll speed was applied, like events for the native editor worker.
+    ['    args = apply(uid, args);', `    args = apply(uid, args);
+    if (get$b(uid)?.state?.$Viewlet?.classList.contains('Editor') && globalThis.lvceCollaboration && !['handleFocus', 'handleBlur', '__renderPending'].includes(args[0])) {
+      globalThis.lvceCollaboration.localUid(uid, ...args).catch(console.error);
+      return;
+    }`],
     ['  preventDefault(event);\n  handleMatchingKeyBinding(identifier);', `  preventDefault(event);
   if (globalThis.lvceCollaboration && event.target instanceof Element && event.target.closest('.Editor')) {
     globalThis.lvceCollaboration.keyBinding(identifier);
@@ -42,41 +43,49 @@ export async function buildWorkbench(output: string) {
   'Collaboration.previewNotify': (...args) => globalThis.lvceCollaboration?.preview(...args),`],
   ])
   await replace(join(base, 'renderer-worker/dist/rendererWorkerMain.js'), [
-    ['const platform = Remote;', 'const platform = Web$1;'],
-    ['const runEditorCommand = async (editor, fullId, restArgs, preserveFocus = false) => {', `const runEditorCommand = async (editor, fullId, restArgs, preserveFocus = false) => {
-  if (editor.uri.startsWith('memfs:///collaboration/') && !['Editor.loadContent', 'Editor.updateDiagnostics', 'Editor.handleFocus', 'Editor.handleBlur', 'Editor.resize'].includes(fullId)) return state$A.rpc.invoke('Collaboration.local', editor, fullId, restArgs, preserveFocus);`],
+    // The renderer worker is an esbuild bundle: modules initialize on first use and
+    // declare their functions as reassigned variables.
+    ['      return Remote;\n    };\n    platform = getPlatform();', '      return Web;\n    };\n    platform = getPlatform();'],
+    ['  await Workbench2.startup(', `  init_ExtensionHostQuickPick();
+  init_FileSystemMemory();
+  init_HtmlPreviewUrl();
+  init_LayoutWidgets();
+  init_PreviewWorker2();
+  init_SimpleBrowserWorker();
+  init_UpdateDynamicFocusContext();
+  init_WrapEditorCommands();
+  await Workbench2.startup(`],
+    ['runEditorCommand = async (editor, fullId, restArgs, preserveFocus = false) => {', `runEditorCommand = async (editor, fullId, restArgs, preserveFocus = false) => {
+  if (editor.uri.startsWith('memfs:///collaboration/') && !['Editor.loadContent', 'Editor.updateDiagnostics', 'Editor.handleFocus', 'Editor.handleBlur', 'Editor.handleSettingsChanged', 'Editor.resize', 'Editor.setLanguageId'].includes(fullId)) return state4.rpc.invoke('Collaboration.local', editor, fullId, restArgs, preserveFocus);`],
     // A saved layout outlives its session. Restoring a shared preview from it would
     // show a stale page and resize the workbench while the session opens its editor.
-    ['  const stateToRestore = restore ? savedState : undefined;', `  const stateToRestore = restore ? {
+    ['const stateToRestore = restore2 ? savedState : void 0;', `const stateToRestore = restore2 ? {
     ...savedState,
     ...(isSharedPreviewUrl(savedState?.previewUri) ? { previewUri: '', previewVisible: false } : {}),
     ...(isSharedPreviewUrl(savedState?.secondaryPreviewUri) ? { secondaryPreviewUri: '', secondaryPreviewVisible: false } : {})
   } : undefined;`],
-    ['  const savedTabs = getTabsFromSavedState(savedState);', `  if (savedState?.tabs?.some(tab => isSharedPreviewUrl(tab?.iframeSrc))) {
-    const tabs = savedState.tabs.filter(tab => !isSharedPreviewUrl(tab?.iframeSrc));
-    savedState = tabs.length > 0 ? { ...savedState, iframeSrc: tabs[0].iframeSrc, selectedTabIndex: 0, tabs } : undefined;
-  }
-  const savedTabs = getTabsFromSavedState(savedState);`],
-    // Like the native editor, reconcile$1 applies widget ownership declarations in
+    // Like the native editor, reconcile applies widget ownership declarations in
     // the worker. The renderer process rejects them, which would lose the edit.
-    ['const commandMap = {', `const isSharedPreviewUrl = url => isHtmlPreviewUrl(url) && decode(url).startsWith('memfs:///collaboration/');
-const commandMap = {
+    ['var commandMap2 = {', `const isSharedPreviewUrl = url => isHtmlPreviewUrl(url) && decode(url).startsWith('memfs:///collaboration/');
+var commandMap2 = {
   'Collaboration.raw': async (editor, command, args, preserveFocus) => {
     await actualInvoke(command, editor.uid, ...args);
     const rendered = await renderPendingEditors(editor, preserveFocus);
-    // Like the native editor, reconcile$1 applies widget ownership declarations in
+    // Like the native editor, reconcile applies widget ownership declarations in
     // the worker, and focus commands (Viewlet.setFocusContext and friends) are applied
     // by updateDynamicFocusContext. The renderer process has no handler for either,
     // so only the remaining commands are forwarded.
-    const commands = reconcile$1(rendered.commands);
+    const commands = reconcile(rendered.commands);
+    // The native mouse handler of the renderer worker focuses the input as well.
+    if (command === 'Editor.handleMouseDown' && !preserveFocus) commands.push(['Viewlet.focusSelector', editor.uid, '.EditorInput textarea']);
     updateDynamicFocusContext(commands);
-    await invoke$K('Viewlet.executeCommands', commands.map(c => typeof c[0] === 'string' && c[0].startsWith('Viewlet.') ? c : ['Viewlet.send', editor.uid, ...c]));
+    await invoke2('Viewlet.executeCommands', commands.map(c => typeof c[0] === 'string' && c[0].startsWith('Viewlet.') ? c : ['Viewlet.send', editor.uid, ...c]));
     return { ...rendered, commands };
   },
   // Settles once an editor command was applied. Other commands may wait for the
   // user, for example in a quick pick, and must not hold back later input.
   'Collaboration.keyBinding': async (identifier) => {
-    const done = handleKeyBinding$1(identifier);
+    const done = handleKeyBinding2(identifier);
     if (getKeyBinding(identifier)?.command.startsWith('Editor')) await done;
     else done.catch(error => console.error(error));
   },
@@ -85,79 +94,88 @@ const commandMap = {
   'Collaboration.snapshot': async (editor, text, selections) => {
     await actualInvoke('Collaboration.snapshot', editor.uid, text, selections);
     const state = await renderPendingEditors(editor, true);
-    await invoke$K('Viewlet.executeCommands', reconcile$1(state.commands.map(c => typeof c[0] === 'string' && c[0].startsWith('Viewlet.') ? c : ['Viewlet.send', editor.uid, ...c])));
+    await invoke2('Viewlet.executeCommands', reconcile(state.commands.map(c => typeof c[0] === 'string' && c[0].startsWith('Viewlet.') ? c : ['Viewlet.send', editor.uid, ...c])));
   },
   'Collaboration.workspace': async (files) => {
     const main = Object.values(getAllInstances()).find(x => x.moduleId === 'Main');
-    if (main) await execute$8('Viewlet.executeViewletCommand', main.state.uid, 'closeAllEditors');
-    await invoke$N('FileSystem.mkdir', 'memfs:///collaboration');
+    if (main) await execute2('Viewlet.executeViewletCommand', main.state.uid, 'closeAllEditors');
+    await invoke56('FileSystem.mkdir', 'memfs:///collaboration');
     for (const [name, text] of Object.entries(files)) {
       const parts = name.split('/'); parts.pop();
       let path = 'memfs:///collaboration';
-      for (const part of parts) { path += '/' + part; await invoke$N('FileSystem.mkdir', path); }
-      await writeFile$f('memfs:///collaboration/' + name, text);
+      for (const part of parts) { path += '/' + part; await invoke56('FileSystem.mkdir', path); }
+      await writeFile2('memfs:///collaboration/' + name, text);
     }
     await setPath('memfs:///collaboration');
   },
   'Collaboration.openFile': async (uri) => {
     const main = Object.values(getAllInstances()).find(x => x.moduleId === 'Main');
-    return execute$8('Viewlet.executeViewletCommand', main.state.uid, 'openUri', uri);
+    return execute2('Viewlet.executeViewletCommand', main.state.uid, 'openUri', uri);
   },
-  'Collaboration.writeFile': (name, text) => writeFile$f('memfs:///collaboration/' + name, text),
+  'Collaboration.writeFile': (name, text) => writeFile2('memfs:///collaboration/' + name, text),
   'Collaboration.log': async (text) => {
-    await writeFile$f('memfs:///collaboration-output.txt', text);
+    await writeFile2('memfs:///collaboration-output.txt', text);
     const output = Object.values(getAllInstances()).find(x => x.moduleId === 'Output');
-    if (output) await execute$8('Viewlet.executeViewletCommand', output.state.uid, 'refresh');
+    if (output) await execute2('Viewlet.executeViewletCommand', output.state.uid, 'refresh');
   },
   'Collaboration.output': async () => {
     const layout = Object.values(getAllInstances()).find(x => x.moduleId === 'Layout');
-    await execute$8('Viewlet.executeViewletCommand', layout.state.uid, 'showPanel', 'Output');
+    await execute2('Viewlet.executeViewletCommand', layout.state.uid, 'showPanel', 'Output');
     const output = Object.values(getAllInstances()).find(x => x.moduleId === 'Output');
-    if (output) await execute$8('Viewlet.executeViewletCommand', output.state.uid, 'selectChannel', 'Collaboration');
+    if (output) await execute2('Viewlet.executeViewletCommand', output.state.uid, 'selectChannel', 'Collaboration');
   },
   'Collaboration.closeEditors': async () => {
     const main = Object.values(getAllInstances()).find(x => x.moduleId === 'Main');
-    if (main) await execute$8('Viewlet.executeViewletCommand', main.state.uid, 'closeAllEditors');
+    if (main) await execute2('Viewlet.executeViewletCommand', main.state.uid, 'closeAllEditors');
   },
-  'Collaboration.previewNotify': (...args) => state$A.rpc.invoke('Collaboration.previewNotify', ...args),
-  'Collaboration.previewSetMode': (mode) => PreviewWorker.invoke('Collaboration.previewSetMode', mode),
-  'Collaboration.previewMirror': (mirror) => PreviewWorker.invoke('Collaboration.previewMirror', mirror),
-  'Collaboration.previewEvent': (method, args) => PreviewWorker.invoke('Collaboration.previewEvent', method, args),
-  'Collaboration.previewRender': (uid) => executeViewletCommand(uid, 'rerender'),
+  'Collaboration.previewNotify': (...args) => state4.rpc.invoke('Collaboration.previewNotify', ...args),
+  'Collaboration.previewSetMode': (mode) => invoke88('Collaboration.previewSetMode', mode),
+  'Collaboration.previewMirror': (mirror) => invoke88('Collaboration.previewMirror', mirror),
+  'Collaboration.previewEvent': (method, args) => invoke88('Collaboration.previewEvent', method, args),
+  // The rerender command of the view applies to every open preview.
+  'Collaboration.previewRender': async (uid) => {
+    await invoke88('Preview.rerender', uid);
+    await requestRender(uid);
+  },
   'Collaboration.previewFilesChanged': async (files) => {
-    for (const [name, text] of Object.entries(files)) await writeFile$f('memfs:///collaboration/' + name, text);
-    await PreviewWorker.invoke('Collaboration.previewFilesChanged', Object.keys(files));
+    for (const [name, text] of Object.entries(files)) await writeFile2('memfs:///collaboration/' + name, text);
+    await invoke88('Collaboration.previewFilesChanged', Object.keys(files));
   },
   'Collaboration.previewOpen': async (file, replace = false) => {
     const uri = 'memfs:///collaboration/' + file;
     if (Object.values(getAllInstances()).some(x => x.moduleId === 'Preview' && x.state?.uri === uri)) return;
-    if (replace) await commandMap['Collaboration.previewClose']();
-    await execute$8('Layout.showPreview', uri);
+    if (replace) await commandMap2['Collaboration.previewClose']();
+    await execute2('Layout.showPreview', uri);
   },
   'Collaboration.previewClose': async () => {
     const isShared = tab => isSharedPreviewUrl(tab.iframeSrc);
     let closed = 0;
-    for (const browser of Object.values(getAllInstances()).filter(x => x.moduleId === 'SimpleBrowser' && x.state?.tabs?.some(isShared))) {
-      const { tabs, uid } = browser.state;
+    for (const browser of Object.values(getAllInstances()).filter(x => x.moduleId === 'SimpleBrowser')) {
+      const { uid } = browser.state;
+      // The tabs are owned by the simple browser worker.
+      const { tabs } = await invoke95('SimpleBrowser.saveState', uid);
+      if (!tabs.some(isShared)) continue;
       const layout = Object.values(getAllInstances()).find(x => x.moduleId === 'Layout')?.state;
       closed += tabs.filter(isShared).length;
-      if (tabs.every(isShared) && layout?.previewId === uid) await execute$8('Layout.hidePreview');
-      else if (tabs.every(isShared) && layout?.secondaryPreviewId === uid) await execute$8('Layout.hideSecondaryPreview');
+      if (tabs.every(isShared) && layout?.previewId === uid) await execute2('Layout.hidePreview');
+      else if (tabs.every(isShared) && layout?.secondaryPreviewId === uid) await execute2('Layout.hideSecondaryPreview');
       else for (let i = tabs.length - 1; i >= 0; i--) if (isShared(tabs[i])) await executeViewletCommand(uid, 'closeTab', i);
     }
     return closed;
   },
   'Collaboration.pick': (items) => showQuickPick({items: items.map(item => ({...item, value: item}))}),
   'Collaboration.input': (options) => showQuickInput(options),
-  'Collaboration.controls': (...args) => state$A.rpc.invoke('Collaboration.action', ...args),`],
+  'Collaboration.controls': (...args) => state4.rpc.invoke('Collaboration.action', ...args),`],
     // Workers call the renderer worker through its command registry.
-    ['Object.assign(commandMapRef, commandMap);', `Object.assign(commandMapRef, commandMap);
-  for (const id of ['Collaboration.previewNotify', 'Collaboration.previewRender']) register$2(id, commandMap[id]);`],
-    ['return extensions.flatMap(getCommandsFromExtension);', `return [...extensions.flatMap(getCommandsFromExtension), { id: 'Collaboration.controls', label: 'Collaboration: Session controls' }];`],
-    ["const executeCommand = async (id, ...args) => {", "const executeCommand = async (id, ...args) => {\n  if (id === 'Collaboration.controls') return state$A.rpc.invoke('Collaboration.action', ...args);"],
+    ['Object.assign(commandMapRef, commandMap2);', `Object.assign(commandMapRef, commandMap2);
+  for (const id of ['Collaboration.previewNotify', 'Collaboration.previewRender']) register2(id, commandMap2[id]);`],
+    // The palette caches entries by their hash, so the entry must be part of the
+    // hashed list. The prefix makes it run through ExtensionHost.executeCommand.
+    ['const entries = getAll5();', `const entries = [...getAll5(), { id: 'ext.Collaboration.controls', label: 'Collaboration: Session controls' }];`],
+    ["executeCommand = async (id9, ...args) => {", "executeCommand = async (id9, ...args) => {\n  if (id9 === 'Collaboration.controls') return state4.rpc.invoke('Collaboration.action', ...args);"],
   ])
   await replace(join(base, 'preview-worker/dist/previewWorkerMain.js'), [
-    ['const existingCommandMap = {', `${await readFile(new URL('../patches/preview-collaboration.js', import.meta.url), 'utf8')}\nconst existingCommandMap = {`],
+    ['const viewletCommandMap = {', `${await readFile(new URL('../patches/preview-collaboration.js', import.meta.url), 'utf8')}\nconst viewletCommandMap = {`],
     ["  'Preview.logWarning': logWarning", `  'Preview.logWarning': logWarning,
   'Collaboration.previewSetMode': collaborationSetMode,
   'Collaboration.previewMirror': collaborationSetMirror,
@@ -171,7 +189,7 @@ const commandMap = {
     collaborationNotify('event', { args, method: method.slice('SandBox.'.length) });
     return state;
   }`],
-    ['const render2 = (uid, diffResult) => {', 'const render2 = (uid, diffResult) => {\n  collaborationRendered(uid);'],
+    ['  const pendingDiffs = [...new Set([...diffResult, ...diff2(uid)])];', '  collaborationRendered(uid);\n  const pendingDiffs = [...new Set([...diffResult, ...diff2(uid)])];'],
     ['  dispose$1(uid);', '  dispose$1(uid);\n  collaborationDisposed(uid);'],
     ["  await invoke('Preview.rerender');\n  return state;", `  if (isCollaborationUri(state.uri)) await invoke('Collaboration.previewRender', state.uid);
   else await invoke('Preview.rerender');
@@ -191,12 +209,26 @@ const commandMap = {
     // cannot reach an unrelated element of the new page.
     ['const getOrCreateHdId = (node, context) => {', 'let collaborationNextId = 0;\nconst getOrCreateHdId = (node, context) => {'],
     ['  const hdId = String(context.nextId++);', '  const hdId = `e${++collaborationNextId}`;'],
+    // For input events the worker evaluates inline handlers itself, with the event
+    // in scope. Happy DOM would run the same handler a second time.
+    ['  element.dispatchEvent(event);\n\n  // Happy DOM invokes property handlers', '  event.collaborationInput = true;\n  element.dispatchEvent(event);\n\n  // Happy DOM invokes property handlers'],
+    ["      const attribute = this.getAttribute('on' + event.type);", "      const attribute = !event.collaborationInput && this.getAttribute('on' + event.type);"],
+  ])
+  await replace(join(base, 'simple-browser-view/dist/simpleBrowserViewWorkerMain.js'), [
+    // Like the layout, saved tabs of a shared preview are not restored.
+    ['const loadContent = async (state, savedState) => {', `const isSharedPreviewUrl = url => isHtmlPreviewUrl(url) && /^memfs(?::\\/)?\\/\\/collaboration\\//.test(decodeURIComponent(url.slice(prefix$1.length)));
+const loadContent = async (state, savedState) => {
+  if (savedState?.tabs?.some(tab => isSharedPreviewUrl(tab?.iframeSrc))) {
+    const tabs = savedState.tabs.filter(tab => !isSharedPreviewUrl(tab?.iframeSrc));
+    savedState = tabs.length > 0 ? { ...savedState, iframeSrc: tabs[0].iframeSrc, selectedTabIndex: 0, tabs } : undefined;
+  }`],
   ])
   await replace(join(base, 'main-area-worker/dist/mainAreaWorkerMain.js'), [
     ['const getViewletModuleId$1 = async (uri, opener, applicationId) => {', "const getViewletModuleId$1 = async (uri, opener, applicationId) => {\n  if (uri.startsWith('memfs:///collaboration/')) return 'Editor';"],
+    ['const resolveEditorViewlet = async (editorInput, applicationId) => {', "const resolveEditorViewlet = async (editorInput, applicationId) => {\n  if (editorInput.uri?.startsWith('memfs:///collaboration/')) return { moduleId: 'Editor' };"],
   ])
   await replace(join(base, 'output-view/dist/outputViewWorkerMain.js'), [
-    ['const getExtensionOptions = async () => {', "const getExtensionOptions = async () => {\n  const collaboration = { id: 'Collaboration', label: 'Collaboration', uri: 'memfs:///collaboration-output.txt' };"],
+    ['const getExtensionOptions = async applicationId => {', "const getExtensionOptions = async applicationId => {\n  const collaboration = { id: 'Collaboration', label: 'Collaboration', uri: 'memfs:///collaboration-output.txt' };"],
     ['return channels;', 'return [collaboration, ...channels];'],
     ["error(error$1);\n    return [];", "error(error$1);\n    return [collaboration];"],
   ])

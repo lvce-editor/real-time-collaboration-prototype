@@ -331,7 +331,7 @@ export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001,
         const [file, mime] = assets[path]
         res.setHeader('Content-Type', mime)
         res.end(await readFile(fileURLToPath(new URL(`../../../dist/${file}`, import.meta.url))))
-      } else if (req.method === 'GET' && (path === '/' || path === '/index.html' || path === '/favicon.ico' || path.startsWith('/56b33a7/'))) {
+      } else if (req.method === 'GET' && (path === '/' || path === '/index.html' || path === '/favicon.ico' || path.startsWith('/6803dac/'))) {
         // Only the copied immutable workbench is readable. Local filesystem RPC,
         // shared-process WebSockets and paths outside this artifact stay denied.
         const base = fileURLToPath(new URL('../../../dist/workbench/', import.meta.url))

@@ -29,6 +29,10 @@ test('preview states need a shared HTML file, a consistent tree and a bounded si
 })
 test('preview events are limited to input on one element', () => {
   assert.deepEqual(parsePreviewEvent({ id: 'a', method: 'handleClick', args: ['e1', 2, 3], extra: 1 }), { id: 'a', method: 'handleClick', args: ['e1', 2, 3] })
+  // Element, position in the preview, offset and mouse button.
+  const pointer = { id: 'a', method: 'handlePointerdown', args: ['e1', 2, 3, 0, 0, 1] }
+  assert.deepEqual(parsePreviewEvent(pointer), pointer)
+  assert.throws(() => parsePreviewEvent({ ...pointer, args: [...pointer.args, 1] }), /Invalid preview event/)
   for (const invalid of [undefined, { id: 'a', method: 'loadContent', args: ['e1'] }, { id: 'a', method: 'handleClick', args: [] }, { id: 'a', method: 'handleClick', args: [{}] }, { id: 'a', method: 'handleInput', args: ['e1', 'x'.repeat(10_001)] }]) {
     assert.throws(() => parsePreviewEvent(invalid), /Invalid preview event/)
   }

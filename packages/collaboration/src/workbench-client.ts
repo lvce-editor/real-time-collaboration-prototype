@@ -6,7 +6,7 @@ import { applyLocalText, offsetAt, positionAt, relativeSelections, resolveSelect
 
 // The real workbench owns editors, keyboard input, Explorer and Output. These
 // commands are installed by the version-checked build-time workbench patch.
-const runtimeUrl = '/56b33a7/packages/renderer-process/dist/rendererProcessMain.js'
+const runtimeUrl = '/6803dac/packages/renderer-process/dist/rendererProcessMain.js'
 const runtime = await import(runtimeUrl)
 await runtime.ready
 await new Promise<void>(resolve => {
