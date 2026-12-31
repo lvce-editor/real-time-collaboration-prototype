@@ -101,6 +101,25 @@ const preview = new PreviewSession({
   recall: () => sessionStorage.getItem('collaboration.preview') ?? '',
 })
 const overlays = new Map<number, HTMLElement>()
+// Editors in background tabs stay alive without being in the document.
+const isVisible = (editor: Editor) => !!document.querySelector(`.Editor[data-uid="${editor.uid}"]`)
+let shown = ''
+// Opening, switching and closing tabs are not editor commands. Follow them, so
+// that the current file, its peers and the own cursor match what the user sees.
+function followEditors() {
+  const uids = Array.from(document.querySelectorAll<HTMLElement>('.Editor[data-uid]'), editor => editor.dataset.uid!)
+  if (uids.join() === shown) return
+  const previous = shown.split(',')
+  shown = uids.join()
+  if (!doc) return
+  void enqueue(async () => {
+    const visible = (await editors()).filter(isVisible)
+    const opened = visible.find(editor => !previous.includes(String(editor.uid)))
+    if (opened) currentFile = editorFile(opened)
+    else if (visible.length && !visible.some(editor => editorFile(editor) === currentFile)) currentFile = editorFile(visible[0])
+    await publishActiveCursor(); await presence()
+  })
+}
 function textBoundary(row: HTMLElement, column: number): number | undefined {
   const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT)
   let node = walker.nextNode() as Text | null
@@ -133,7 +152,7 @@ function renderedRow(rows: HTMLElement, line: string, top: number): HTMLElement 
   return closest
 }
 async function presence() {
-  const live = await editors()
+  const live = (await editors()).filter(isVisible)
   for (const [uid, overlay] of overlays) {
     if (!live.some(e => e.uid === uid)) { overlay.remove(); overlays.delete(uid) }
   }
@@ -193,6 +212,7 @@ function handleTransport(data: any, isCurrent = () => true) {
   void enqueue(async () => {
     if (!isCurrent()) return
     if (data.type === 'disconnected') { connected = false; peers.reset(); inputPermissions(); log('info', 'Disconnected; editing paused'); if (credentials) reconnectTimer = setTimeout(connect, 1500); return }
+    if (data.type === 'replaced') { connected = false; credentials = undefined; peers.reset(); inputPermissions(); log('info', 'Session opened in another window; editing paused here'); void preview.leave(); return }
     if (data.type === 'transport-error') { log('info', 'Transport error'); return }
     const message = data.message
     if (!message) return
@@ -322,13 +342,22 @@ async function action(id?: string, args: any = {}) {
     default: throw new Error(`Unknown collaboration action: ${id}`)
   }
 }
+// Key bindings are resolved in the renderer worker, while text arrives directly.
+// Without this order, text typed right after a key would overtake it and land at
+// the old caret or next to a selection instead of replacing it.
+let input = Promise.resolve()
+function inOrder(operation: () => Promise<unknown>): Promise<void> {
+  input = input.then(operation).then(() => {}, console.error)
+  return input
+}
 const bridge = {
   action,
+  keyBinding: (identifier: number) => inOrder(() => invoke('Collaboration.keyBinding', identifier)),
   preview: (kind: string, payload: unknown) => preview.notify(kind, payload),
-  localUid: async (uid: number, command: string, ...args: unknown[]) => {
+  localUid: (uid: number, command: string, ...args: unknown[]) => inOrder(async () => {
     const editor = (await editors()).find(e => e.uid === uid)
-    if (editor) return bridge.local(editor, command.includes('.') ? command : `Editor.${command}`, args, false)
-  },
+    if (editor) await bridge.local(editor, command.includes('.') ? command : `Editor.${command}`, args, false)
+  }),
   local: (editor: Editor, command: string, args: unknown[], preserveFocus: boolean) => enqueue(async () => {
     if (!(await editors()).some(e => e.uid === editor.uid)) return { ...editor, commands: [] }
     const file = editorFile(editor), text = doc?.getText(file)
@@ -346,7 +375,7 @@ const bridge = {
 Object.assign(globalThis, { lvceCollaboration: bridge })
 // Initial content loading and focus during workbench layout do not enter the
 // collaboration command queue. Native user input and incoming updates do.
-const observer = new MutationObserver(inputPermissions)
+const observer = new MutationObserver(() => { inputPermissions(); followEditors() })
 observer.observe(document.body, { subtree: true, childList: true })
 const { development } = await fetch('/api/config').then(r => r.json())
 await invoke('Collaboration.log', '')

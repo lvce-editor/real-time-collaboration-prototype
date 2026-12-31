@@ -30,6 +30,12 @@ export async function buildWorkbench(output: string) {
     globalThis.lvceCollaboration.localUid(uid, ...args).catch(console.error);
     return;
   }`],
+    ['  preventDefault(event);\n  handleMatchingKeyBinding(identifier);', `  preventDefault(event);
+  if (globalThis.lvceCollaboration && event.target instanceof Element && event.target.closest('.Editor')) {
+    globalThis.lvceCollaboration.keyBinding(identifier);
+    return;
+  }
+  handleMatchingKeyBinding(identifier);`],
     ['const commandMap = {', `const commandMap = {
   'Collaboration.local': (...args) => globalThis.lvceCollaboration.local(...args),
   'Collaboration.action': (...args) => globalThis.lvceCollaboration.action(...args),
@@ -60,6 +66,13 @@ const commandMap = {
     const result = await renderPendingEditors(editor, preserveFocus);
     await invoke$K('Viewlet.executeCommands', reconcile$1(result.commands.map(c => typeof c[0] === 'string' && c[0].startsWith('Viewlet.') ? c : ['Viewlet.send', editor.uid, ...c])));
     return result;
+  },
+  // Settles once an editor command was applied. Other commands may wait for the
+  // user, for example in a quick pick, and must not hold back later input.
+  'Collaboration.keyBinding': async (identifier) => {
+    const done = handleKeyBinding$1(identifier);
+    if (getKeyBinding(identifier)?.command.startsWith('Editor')) await done;
+    else done.catch(error => console.error(error));
   },
   'Collaboration.state': (uid) => actualInvoke('Collaboration.state', uid),
   'Collaboration.editors': () => Object.values(getAllInstances()).filter(x => x.state?.uri?.startsWith('memfs:///collaboration/') && (x.moduleId === 'Editor' || x.moduleId === 'EditorText')).map(x => x.state),
