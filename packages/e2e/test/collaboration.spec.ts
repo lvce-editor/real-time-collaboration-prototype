@@ -141,6 +141,25 @@ test('reload reconnects with retained writer identity and project', async ({ bro
     expect((await snapshot(p.host)).members.length).toBe(2)
   } finally { await p.close() }
 })
+test('opening the same participant in a second tab moves the session there', async ({ browser }) => {
+  const p = await pair(browser)
+  try {
+    await grant(p.host, p.guest)
+    const key = 'collaboration.credentials', stored = await p.guest.evaluate((key: string) => sessionStorage.getItem(key), key)
+    const tab = await p.gc.newPage()
+    // Duplicating a tab copies its session storage.
+    await tab.addInitScript(([key, value]: string[]) => sessionStorage.setItem(key, value), [key, stored])
+    await tab.goto(p.invitation); await joined(tab)
+    await expect.poll(async () => (await snapshot(p.guest)).log).toContain('Session opened in another window')
+    // Longer than the reconnect delay: the tabs must not keep evicting each other.
+    await tab.waitForTimeout(4_000)
+    expect((await snapshot(tab)).log.split('Joined collaboration')).toHaveLength(2)
+    await expect(p.guest.locator('body')).toHaveAttribute('data-collaboration-connected', 'false')
+    await expect(p.guest.locator('body')).toHaveAttribute('data-collaboration-readonly', 'true')
+    await append(tab, 'From the new tab'); await expect(editor(p.host)).toContainText('From the new tab')
+    expect((await snapshot(p.host)).members).toHaveLength(2)
+  } finally { await p.close() }
+})
 test('transport reconnect disables edits while offline and catches up', async ({ browser }) => {
   const p = await pair(browser)
   try {

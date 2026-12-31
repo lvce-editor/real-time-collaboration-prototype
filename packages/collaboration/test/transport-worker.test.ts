@@ -53,11 +53,18 @@ test('closed connections cannot publish a snapshot or roster after asynchronous 
   const h = harness(), old = h.connect()
   old.onmessage({ data: h.compressed({ type: 'roster', members: ['obsolete'] }) })
   const oldPending = h.pending(); await h.entered.promise
-  old.onclose()
+  old.onclose({ reason: '' })
   const current = h.connect()
   current.onmessage({ data: JSON.stringify({ type: 'snapshot', update: 'fresh' }) })
   await h.pending(); h.release.resolve(); await oldPending
   assert.deepEqual(h.messages.map(m => m.type === 'message' ? m.message.update : m.type), ['disconnected', 'fresh'])
+})
+
+test('a replaced connection is reported apart from a lost one', () => {
+  const h = harness()
+  h.connect().onclose({ reason: 'Connection replaced' })
+  h.connect().onclose({ reason: 'Slow consumer; reconnect for snapshot' })
+  assert.deepEqual(h.messages.map(m => m.type), ['replaced', 'disconnected'])
 })
 
 test('worker bounds asynchronous incoming queues and recovers through disconnect', async () => {

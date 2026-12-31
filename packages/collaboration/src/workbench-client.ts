@@ -193,6 +193,7 @@ function handleTransport(data: any, isCurrent = () => true) {
   void enqueue(async () => {
     if (!isCurrent()) return
     if (data.type === 'disconnected') { connected = false; peers.reset(); inputPermissions(); log('info', 'Disconnected; editing paused'); if (credentials) reconnectTimer = setTimeout(connect, 1500); return }
+    if (data.type === 'replaced') { connected = false; credentials = undefined; peers.reset(); inputPermissions(); log('info', 'Session opened in another window; editing paused here'); void preview.leave(); return }
     if (data.type === 'transport-error') { log('info', 'Transport error'); return }
     const message = data.message
     if (!message) return
