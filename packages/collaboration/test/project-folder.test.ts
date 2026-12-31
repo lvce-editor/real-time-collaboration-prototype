@@ -2,7 +2,9 @@ import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import fs from 'node:fs'
+import { chmod, mkdir, mkdtemp, open, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { createServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -12,13 +14,15 @@ import { ProjectFolder } from '../src/project-folder.ts'
 import type { CreateOptions } from '../src/session-server.ts'
 import { client, fixture } from './helpers.ts'
 
-const until = async (check: () => unknown, message: string) => {
+const until = async (check: () => unknown, message: string, state: () => unknown = () => '') => {
   const deadline = Date.now() + 10_000
   while (!await check()) {
-    if (Date.now() > deadline) assert.fail(`Timeout: ${message}`)
+    if (Date.now() > deadline) assert.fail(`Timeout: ${message} ${JSON.stringify(await state())}`)
     await new Promise(resolve => setTimeout(resolve, 20))
   }
 }
+// A new session syncs at once, which could save an edit before the test expects it.
+const firstSync = () => new Promise(resolve => setTimeout(resolve, 500))
 const temporaryFolder = async (t: TestContext, files: Record<string, string | Buffer> = {}) => {
   const base = await mkdtemp(join(tmpdir(), 'collaboration-folder-'))
   t.after(() => rm(base, { recursive: true, force: true, maxRetries: 5 }))
@@ -120,16 +124,47 @@ test('changes, new files and new folders on disk reach participants', async t =>
   await writeFile(join(folder.path, 'sub/b.txt'), 'bc')
   await until(() => f.text('sub/b.txt') === 'bc', 'new folder is watched')
 })
+test('changes on disk are noticed when the system cannot watch the folder', async t => {
+  t.mock.method(fs, 'watch', () => { throw new Error('EMFILE: too many open files') })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const folder = await temporaryFolder(t, { 'a.txt': 'a' })
+  const f = await serve(t, folder.path)
+  await f.join()
+  await until(() => f.log.some(message => message.includes('EMFILE')), 'failure is reported')
+  for (const text of ['b', 'c']) {
+    await writeFile(join(folder.path, 'a.txt'), text)
+    await until(() => f.text('a.txt') === text, 'change is noticed')
+  }
+})
 test('a change on disk merges with an edit that is not saved yet', async t => {
   const folder = await temporaryFolder(t, { 'a.txt': 'one\ntwo\n' })
   const f = await serve(t, folder.path)
   const host = await f.join()
+  await firstSync()
+  const content = await folder.read('a.txt')
   await Promise.all([
-    writeFile(join(folder.path, 'a.txt'), 'one\ntwo\ndisk\n'),
+    writeFile(join(folder.path, 'a.txt'), content + 'disk\n'),
     host.edit('a.txt', text => text.insert(0, 'browser\n')),
   ])
   const merged = 'browser\none\ntwo\ndisk\n'
-  await until(async () => f.text('a.txt') === merged && await folder.read('a.txt') === merged, 'both changes are kept')
+  await until(async () => f.text('a.txt') === merged && await folder.read('a.txt') === merged, 'both changes are kept', async () => [f.text('a.txt'), await folder.read('a.txt'), f.log])
+})
+test('a file that another program is still writing is left alone', async t => {
+  const folder = await temporaryFolder(t, { 'a.txt': 'one\ntwo\n' })
+  const f = await serve(t, folder.path)
+  const host = await f.join()
+  await firstSync()
+  await host.edit('a.txt', text => text.insert(0, 'browser\n'))
+  // Opening truncates the file, and the pending edit is due before the content arrives.
+  await new Promise(resolve => setTimeout(resolve, 120))
+  const content = await folder.read('a.txt')
+  const file = await open(join(folder.path, 'a.txt'), 'w')
+  await new Promise(resolve => setTimeout(resolve, 100))
+  await file.writeFile(content + 'disk\n')
+  await file.close()
+  const merged = 'browser\none\ntwo\ndisk\n'
+  await until(async () => f.text('a.txt') === merged && await folder.read('a.txt') === merged, 'both changes are kept', async () => [f.text('a.txt'), await folder.read('a.txt'), f.log])
 })
 test('a deleted file returns only after an edit', async t => {
   const folder = await temporaryFolder(t, { 'a.txt': 'a', 'b.txt': 'b' })

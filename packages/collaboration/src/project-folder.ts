@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { constants, watch, type FSWatcher } from 'node:fs'
+import { constants, watch, type FSWatcher, type Stats } from 'node:fs'
 import { access, chmod, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import * as Y from 'yjs'
@@ -13,18 +13,23 @@ export type LiveProject = {
   addFile: (file: string) => void
   applyUpdate: (update: Uint8Array) => void
 }
-type DiskFile = { text: string; crlf: boolean }
+type DiskFile = { text: string; crlf: boolean; version: string; modified: number }
 // What the folder and the session last agreed on. The document state makes it
 // possible to merge a later change on disk with edits made since then.
-type SyncedFile = DiskFile & { state: Uint8Array }
+type SyncedFile = { text: string; crlf: boolean; state: Uint8Array }
 
 const syncDelay = 200
+// Programs often empty a file before they write it. Reading it in between would
+// drop its text, and replacing it would lose what the program writes afterwards.
+const settleTime = 200
+// After a failed write, and while the system cannot watch the folder.
 const retryDelay = 1000
 const maxFileBytes = 8_000_000
 const maxFolderEntries = 10_000
 const ignoredNames = new Set(['.git', 'node_modules'])
 // Windows ignores the case and trailing dots and spaces of a name.
 const isIgnored = (name: string): boolean => ignoredNames.has(name.toLowerCase().replace(/[. ]+$/, ''))
+const versionOf = (stats: Stats): string => `${stats.ino}:${stats.size}:${stats.mtimeMs}`
 const isCode = (error: unknown, code: string): boolean => (error as NodeJS.ErrnoException)?.code === code
 const ifExists = <T>(result: Promise<T>): Promise<T | undefined> => result.catch(error => {
   if (isCode(error, 'ENOENT')) return undefined
@@ -45,6 +50,9 @@ export class ProjectFolder {
   private readonly watchers = new Map<string, { identity: string; watcher: FSWatcher }>()
   private readonly reported = new Set<string>()
   private timer: ReturnType<typeof setTimeout> | undefined
+  private due = 0
+  private unwatched = false
+  private unsettled = false
   private queue: Promise<unknown> = Promise.resolve()
 
   constructor(path: string, log: (message: string) => void = message => console.info(`[collaboration] ${message}`)) {
@@ -72,14 +80,18 @@ export class ProjectFolder {
     this.project = project
     const state = Y.encodeStateAsUpdate(project.doc)
     this.synced.clear()
-    for (const [file, disk] of this.loaded) this.synced.set(file, { ...disk, state })
+    for (const [file, { text, crlf }] of this.loaded) this.synced.set(file, { text, crlf, state })
     this.schedule(0)
   }
 
   /** Call after each change of the session. Changes are combined into one write. */
   schedule(delay = syncDelay): void {
     if (!this.project) return
-    this.timer ??= setTimeout(() => {
+    const due = Date.now() + delay
+    if (this.timer && this.due <= due) return
+    clearTimeout(this.timer)
+    this.due = due
+    this.timer = setTimeout(() => {
       this.timer = undefined
       void this.enqueue(() => this.sync()).catch(error => this.report('', String(error)))
     }, delay)
@@ -90,6 +102,10 @@ export class ProjectFolder {
     return this.enqueue(async () => {
       try {
         await this.sync()
+        if (this.unsettled) {
+          await new Promise(resolve => setTimeout(resolve, settleTime))
+          await this.sync(true)
+        }
       } catch (error) {
         this.log(`could not save ${this.path}: ${error}`)
       } finally {
@@ -174,7 +190,9 @@ export class ProjectFolder {
       })
       this.watchers.set(directory, { identity, watcher })
     } catch (error) {
-      this.report(directory, `changes on disk are only noticed after an edit, ${error}`)
+      // For example when other programs use all inotify instances of the user.
+      this.unwatched = true
+      this.report('', `checking ${this.path} for changes every second, because watching failed: ${(error as Error).message}`)
     }
   }
 
@@ -188,20 +206,25 @@ export class ProjectFolder {
       if (!bytes) return undefined
       try {
         const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
-        if (!text.includes('\0')) return { text: text.replace(/\r\n?/g, '\n'), crlf: text.includes('\r\n') }
+        // The version is from before the read and the time from after it, so that
+        // a write during the read is noticed by both checks.
+        const { mtimeMs } = await ifExists(lstat(path)) ?? stats
+        if (!text.includes('\0')) return { text: text.replace(/\r\n?/g, '\n'), crlf: text.includes('\r\n'), version: versionOf(stats), modified: mtimeMs }
       } catch {}
     }
     this.report(file, 'not shared, only UTF-8 text files are supported')
     return null
   }
 
-  private async sync(): Promise<void> {
+  private async sync(final = false): Promise<void> {
     const { project } = this
     if (!project) return
+    this.unwatched = this.unsettled = false
     const onDisk = new Set(await this.scan())
+    if (this.unwatched) this.schedule(retryDelay)
     for (const file of new Set([...project.files, ...onDisk])) {
       try {
-        await this.syncFile(project, file, onDisk.has(file))
+        await this.syncFile(project, file, onDisk.has(file), final)
       } catch (error) {
         this.report(file, `not saved, ${error}`)
         this.schedule(retryDelay)
@@ -209,18 +232,22 @@ export class ProjectFolder {
     }
   }
 
-  private async syncFile(project: LiveProject, file: string, exists: boolean): Promise<void> {
+  private async syncFile(project: LiveProject, file: string, exists: boolean, final: boolean): Promise<void> {
     const disk = exists ? await this.readText(file) : undefined
     // Never overwrite content that the session cannot represent.
     if (disk === null) return
     const synced = this.synced.get(file)
+    if (!final && disk && disk.text !== synced?.text && Math.abs(Date.now() - disk.modified) < settleTime) {
+      this.postpone()
+      return
+    }
     if (disk && !this.receive(project, file, disk, synced)) return
     const text = project.doc.getText(file).toString()
     // A file that was deleted on disk returns only when somebody edits it.
     if (!disk && text === synced?.text) return
     const crlf = (disk ?? synced)?.crlf ?? false
     const state = text === synced?.text ? synced.state : Y.encodeStateAsUpdate(project.doc)
-    if (text !== disk?.text && !await this.write(file, crlf ? text.replaceAll('\n', '\r\n') : text, !!disk)) return
+    if (text !== disk?.text && !await this.write(file, crlf ? text.replaceAll('\n', '\r\n') : text, disk?.version)) return
     this.synced.set(file, { text, crlf, state })
   }
 
@@ -248,7 +275,13 @@ export class ProjectFolder {
     return true
   }
 
-  private async write(file: string, content: string, exists: boolean): Promise<boolean> {
+  // Another program is changing the file. Continue once it is done.
+  private postpone(): void {
+    this.unsettled = true
+    this.schedule(settleTime)
+  }
+
+  private async write(file: string, content: string, version: string | undefined): Promise<boolean> {
     // Participants choose the names of new files. They must not reach outside of
     // the folder through a link, or replace files that are not shared.
     const parts = file.split('/')
@@ -262,13 +295,19 @@ export class ProjectFolder {
     }
     const path = join(this.path, file)
     const stats = await ifExists(lstat(path))
-    if (stats && (!exists || !stats.isFile())) { this.report(file, 'not saved, another file has this name'); return false }
+    if (stats && (version === undefined || !stats.isFile())) { this.report(file, 'not saved, another file has this name'); return false }
     if (stats) await access(path, constants.W_OK)
     // Not a valid project path, so a leftover is never shared.
     const temporary = join(directory, `.${basename(file).slice(0, 100)}~${randomUUID()}`)
     try {
       await writeFile(temporary, content, { flag: 'wx' })
       if (stats) await chmod(temporary, stats.mode)
+      const current = await ifExists(lstat(path))
+      if ((current && versionOf(current)) !== version) {
+        await rm(temporary, { force: true })
+        this.postpone()
+        return false
+      }
       await rename(temporary, path)
     } catch (error) {
       await rm(temporary, { force: true })
