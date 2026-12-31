@@ -1,0 +1,21 @@
+.title {
+  color: rgb(40, 90, 200);
+}
+
+.board {
+  display: grid;
+  gap: 4px;
+  grid-template-columns: repeat(3, 72px);
+  grid-template-rows: repeat(3, 72px);
+}
+
+.cell {
+  background: rgb(240, 240, 240);
+  border: 1px solid rgb(120, 120, 120);
+  color: rgb(20, 20, 20);
+  font-size: 40px;
+}
+
+.reset {
+  margin-top: 12px;
+}

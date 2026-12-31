@@ -1,5 +1,7 @@
 import * as Y from 'yjs'
 import { PeerTransport } from './peer-transport.ts'
+import { isPreviewFile } from './preview-protocol.ts'
+import { PreviewSession } from './preview-session.ts'
 import { applyLocalText, offsetAt, positionAt, relativeSelections, resolveSelections } from './native/binding.ts'
 
 // The real workbench owns editors, keyboard input, Explorer and Output. These
@@ -42,7 +44,14 @@ function log(level: string, event: string, detail?: unknown) {
   if (lines.length > 300) lines.shift()
   void invoke('Collaboration.log', lines.join('\n')).catch(console.error)
 }
-function send(message: any) { if (connected) { log('trace', `send ${message.type}`, message.type === 'update' ? { bytes: message.update.length, sequence: message.sequence } : message); worker.postMessage({ type: 'send', message }) } }
+// Traces describe messages without copying document or preview contents.
+function describe(message: any): unknown {
+  if (message.type === 'update' || message.type === 'snapshot') return { bytes: message.update.length, sequence: message.sequence }
+  if (message.type === 'preview') return { file: message.preview.file, revision: message.preview.revision }
+  if (message.type === 'preview-event') return { method: message.event.method }
+  return message
+}
+function send(message: any) { if (connected) { log('trace', `send ${message.type}`, describe(message)); worker.postMessage({ type: 'send', message }) } }
 function connect() {
   clearTimeout(reconnectTimer)
   worker.postMessage({ type: 'connect', url: `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/collaboration`, credentials })
@@ -86,6 +95,11 @@ async function publishActiveCursor() {
   const editor = (await editors()).find(editor => editorFile(editor) === currentFile)
   if (editor) publishCursor(currentFile, await state(editor))
 }
+const preview = new PreviewSession({
+  invoke, send, log,
+  remember: file => sessionStorage.setItem('collaboration.preview', file),
+  recall: () => sessionStorage.getItem('collaboration.preview') ?? '',
+})
 const overlays = new Map<number, HTMLElement>()
 function textBoundary(row: HTMLElement, column: number): number | undefined {
   const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT)
@@ -184,7 +198,7 @@ function handleTransport(data: any, isCurrent = () => true) {
     if (!message) return
     if (message.type === 'signal') { peers.accept(message.from, message.description); return }
     if (message.type === 'peer-relay') { peers.relay(message); return }
-    log('trace', `receive ${message.type}`, message.type === 'update' || message.type === 'snapshot' ? { bytes: message.update.length } : message)
+    log('trace', `receive ${message.type}`, describe(message))
     switch (message.type) {
       case 'snapshot': {
         const epoch = ++generation
@@ -200,13 +214,22 @@ function handleTransport(data: any, isCurrent = () => true) {
         const project = Object.fromEntries(files.map(file => [file, doc!.getText(file).toString()]))
         await invoke('Collaboration.workspace', project)
         doc.on('update', (update, origin) => { if (origin !== 'remote') { const id = ++sequence; pending.add(id); send({ type: 'update', update: encode(update), sequence: id }) } })
+        const current = doc
+        current.on('afterTransaction', transaction => {
+          for (const file of files) {
+            const text = current.getText(file)
+            if (transaction.changed.has(text as any)) preview.fileChanged(file, text.toString())
+          }
+        })
         currentFile = files.includes(currentFile) ? currentFile : files[0]
         // Opening a workbench editor can dispatch focus/input callbacks. Release
         // this queue before waiting on that lifecycle, then reconcile authority.
-        void invoke('Collaboration.openFile', root + currentFile).then(() => enqueue(async () => {
+        const opening = invoke('Collaboration.openFile', root + currentFile)
+        void preview.start(message.self.role, files, message.preview, opening)
+        void opening.then(() => enqueue(async () => {
           if (epoch !== generation || !credentials) return
           connected = true
-          await sync(await capture()); await publishActiveCursor(); log('info', 'Joined collaboration', { role: self?.role, files: files.length })
+          await sync(await capture()); await publishActiveCursor(); preview.republish(); log('info', 'Joined collaboration', { role: self?.role, files: files.length })
         })).catch(console.error)
         break
       }
@@ -227,11 +250,12 @@ function handleTransport(data: any, isCurrent = () => true) {
         }
         await presence(); log('info', 'Participants changed', { count: changes.length }); break
       }
+      case 'preview': case 'preview-close': case 'preview-event': case 'preview-request': preview.receive(message); break
       case 'cursor':
         if (message.sequence > (cursors.get(message.id)?.sequence ?? -1)) { cursors.set(message.id, message); await presence() } break
       case 'error':
         log('info', 'Server rejected operation', { reason: message.message })
-        if (message.message === 'Invalid credentials') { connected = false; credentials = undefined; sessionStorage.removeItem('collaboration.credentials'); inputPermissions() }
+        if (message.message === 'Invalid credentials') { connected = false; credentials = undefined; sessionStorage.removeItem('collaboration.credentials'); inputPermissions(); void preview.leave() }
         else if (pending.size) { connected = false; inputPermissions(); connect() }
     }
   })
@@ -254,7 +278,7 @@ async function importProject() {
 }
 async function action(id?: string, args: any = {}) {
   if (!id) {
-    const choices = !credentials ? ['Host project', 'Host folder', 'Join project'] : ['Participants', 'Copy invitation', 'Request write access', 'Download file', 'Log verbosity', 'Show Output', 'Leave']
+    const choices = !credentials ? ['Host project', 'Host folder', 'Join project'] : ['Participants', 'Copy invitation', 'Request write access', ...(files.some(isPreviewFile) ? ['Open HTML preview'] : []), 'Download file', 'Log verbosity', 'Show Output', 'Leave']
     const choice = await invoke('Collaboration.pick', choices.map(label => ({ label })))
     if (!choice) return
     id = typeof choice === 'string' ? choice : choice.label
@@ -277,6 +301,11 @@ async function action(id?: string, args: any = {}) {
     }
     case 'Permission': if (self?.role === 'host') send({ type: 'permission', id: args.id, role: args.role }); break
     case 'Request write access': send({ type: 'request-write' }); break
+    case 'Open HTML preview': {
+      const file = args.file ?? (isPreviewFile(currentFile) ? currentFile : files.find(isPreviewFile))
+      if (file) await preview.open(file)
+      break
+    }
     case 'Copy invitation': if (credentials) await navigator.clipboard.writeText(`${location.origin}/#${credentials.session}`); break
     case 'Log verbosity': {
       const selected = args.level ?? await invoke('Collaboration.pick', ['off', 'info', 'debug', 'trace'].map(label => ({ label })))
@@ -289,12 +318,13 @@ async function action(id?: string, args: any = {}) {
       const url = URL.createObjectURL(new Blob([doc.getText(currentFile).toString()], { type: 'text/plain' }))
       const link = document.createElement('a'); link.href = url; link.download = currentFile.split('/').at(-1)!; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); break
     }
-    case 'Leave': generation++; credentials = undefined; connected = false; clearTimeout(reconnectTimer); peers.reset(); worker.postMessage({ type: 'disconnect' }); doc?.destroy(); doc = undefined; sessionStorage.removeItem('collaboration.credentials'); cursors.clear(); await invoke('Collaboration.closeEditors'); for (const overlay of overlays.values()) overlay.remove(); overlays.clear(); inputPermissions(); break
+    case 'Leave': generation++; credentials = undefined; connected = false; clearTimeout(reconnectTimer); peers.reset(); worker.postMessage({ type: 'disconnect' }); doc?.destroy(); doc = undefined; sessionStorage.removeItem('collaboration.credentials'); cursors.clear(); await preview.leave(); await invoke('Collaboration.closeEditors'); for (const overlay of overlays.values()) overlay.remove(); overlays.clear(); inputPermissions(); break
     default: throw new Error(`Unknown collaboration action: ${id}`)
   }
 }
 const bridge = {
   action,
+  preview: (kind: string, payload: unknown) => preview.notify(kind, payload),
   localUid: async (uid: number, command: string, ...args: unknown[]) => {
     const editor = (await editors()).find(e => e.uid === uid)
     if (editor) return bridge.local(editor, command.includes('.') ? command : `Editor.${command}`, args, false)
@@ -311,7 +341,7 @@ const bridge = {
     else applyLocalText(text, before.text, after.text)
     currentFile = file; publishCursor(file, after); await presence(); return result
   }),
-  snapshot: () => ({ connected, self, members: [...members.values()], invitation: credentials ? `${location.origin}/#${credentials.session}` : '', files, currentFile, texts: Object.fromEntries(files.map(f => [f, doc?.getText(f).toString()])), log: lines.join('\n'), pending: pending.size }),
+  snapshot: () => ({ connected, self, members: [...members.values()], invitation: credentials ? `${location.origin}/#${credentials.session}` : '', files, currentFile, texts: Object.fromEntries(files.map(f => [f, doc?.getText(f).toString()])), log: lines.join('\n'), pending: pending.size, preview: { mode: preview.mode, published: preview.published, mirror: preview.mirror } }),
 }
 Object.assign(globalThis, { lvceCollaboration: bridge })
 // Initial content loading and focus during workbench layout do not enter the
@@ -327,4 +357,6 @@ else {
     if (saved && typeof saved.session === 'string' && typeof saved.token === 'string' && typeof saved.id === 'string' && (!location.hash || saved.session === location.hash.slice(1))) { credentials = saved; connect() }
   } catch { sessionStorage.removeItem('collaboration.credentials') }
 }
-window.addEventListener('beforeunload', () => { clearTimeout(reconnectTimer); peers.reset(); observer.disconnect(); worker.terminate(); doc?.destroy() })
+// A mirrored form has no page to submit to; the default action would reload the workbench.
+document.addEventListener('submit', event => { if (preview.mode === 'guest' && (event.target as Element).closest('.Preview')) event.preventDefault() }, true)
+window.addEventListener('beforeunload', () => { clearTimeout(reconnectTimer); preview.dispose(); peers.reset(); observer.disconnect(); worker.terminate(); doc?.destroy() })

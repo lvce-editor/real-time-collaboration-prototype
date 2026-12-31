@@ -15,6 +15,12 @@ npm start
 
 Open http://127.0.0.1:3000 in separate browser profiles. The complete LVCE IDE loads. Open its command palette (Ctrl/Cmd+Shift+P), keep the `>` command prefix, and choose **Collaboration: Session controls**. Use **Host project** for the demo or **Host folder** to import up to 100 text files / 500 kB. **Copy invitation** copies the shareable URL. Guests choose **Join project** and **Request write access**; the host chooses **Participants**, then a reader to approve or a writer to revoke. The real Explorer opens shared files, while **Show Output** opens LVCE’s Collaboration output channel. Imported line endings are normalized to LF. Download individual edited files using **Download file**. Sessions are in memory and expire 30 minutes after the last participant disconnects; a server restart removes them.
 
+### Share an HTML preview
+
+Choose **Host folder** and select [`examples/tic-tac-toe`](examples/tic-tac-toe), then invite someone. Open `index.html` and click **Toggle Preview** in the editor tab bar (or choose **Collaboration: Session controls → Open HTML preview**). The preview opens on the right for everyone in the session, including people who join later, and everyone can click in it: the host and an invited user play on the same board. Edits to the HTML, JavaScript and CSS files by the host or an approved writer update every preview while typing. A CSS edit keeps the running game; an HTML or JavaScript edit restarts the page.
+
+The page's scripts run only in the host's browser. Other participants see a copy of its DOM and styles, and their clicks and keyboard input are sent to the host. Closing the preview on the host closes it for everyone. A guest can close their own copy and reopen it with **Toggle Preview**; a writer can also open a preview that the host has not opened yet. See [the design and its limits](docs/architecture.md#shared-html-preview).
+
 For another machine on a trusted network, run `HOST=0.0.0.0 npm start` and open the host's network address. Use TLS at a reverse proxy for remote use. Invitation holders can read the entire selected project; participant credentials stay in tab session storage. The prototype serves only its own routes, never the underlying LVCE filesystem RPC.
 
 ## Try automatic development collaboration
