@@ -97,6 +97,22 @@ test('colored participant cursors follow edits and disappear on departure', asyn
     await action(p.guest, 'Leave'); await expect(p.host.locator('.remote-cursor')).toHaveCount(0)
   } finally { await p.close() }
 })
+test('switching files shows only the peers of the visible file and downloads it', async ({ browser }) => {
+  const p = await pair(browser), context = await browser.newContext()
+  try {
+    const other = await context.newPage(); await other.goto(p.invitation); await action(other, 'Join project', { name: 'Other' }); await joined(other)
+    await openFile(other, 'src/main.js')
+    const labels = p.host.locator('.remote-cursor-label')
+    // Merely opening or switching files must be enough, without typing in them.
+    await expect(labels).toHaveText(['GGuest'])
+    await openFile(p.host, 'src/main.js'); await expect(labels).toHaveText(['OOther'])
+    await expect(p.guest.locator('.remote-cursor-label')).toHaveCount(0)
+    const download = p.host.waitForEvent('download'); await action(p.host, 'Download file')
+    expect((await download).suggestedFilename()).toBe('main.js')
+    await p.host.getByRole('tab').filter({ hasText: 'README.md' }).click(); await expect(labels).toHaveText(['GGuest'])
+    await expect(p.guest.locator('.remote-cursor-label')).toHaveText(['HHost'])
+  } finally { await context.close(); await p.close() }
+})
 test('remote cursor aligns with rendered text', async ({ browser }) => {
   const otherBrowser = browser.browserType().name() === 'firefox' ? await chromium.launch() : undefined
   const p = await (otherBrowser ? pairAcross(browser, otherBrowser) : pair(browser))
