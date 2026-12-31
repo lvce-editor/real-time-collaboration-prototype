@@ -116,7 +116,11 @@ function editBlocked() {
 }
 document.addEventListener('focusin', event => { if (event.target instanceof HTMLElement && event.target.matches('.Editor textarea')) lastInput = event.target })
 document.addEventListener('keydown', event => {
-  if (event.target instanceof Element && event.target.matches('.Editor textarea') && !canWrite() && isTypedText(event)) editBlocked()
+  if (!(event.target instanceof Element && event.target.matches('.Editor textarea')) || canWrite()) return
+  if (isTypedText(event)) editBlocked()
+  // Tab cannot indent here. Like in other read-only text, it moves the focus on.
+  // Editor commands are queued, so waiting for one would leave the next key in the editor.
+  else if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && accessShown && notices.focus('access')) { event.preventDefault(); event.stopPropagation() }
 }, true)
 const editorFile = (editor: Editor) => editor.uri.slice(root.length)
 async function editors(): Promise<Editor[]> { return invoke('Collaboration.editors') }
@@ -489,8 +493,7 @@ const bridge = {
     const file = editorFile(editor), text = sharedText(file)
     const before = await state(editor)
     if (!doc || (!canWrite() && !isReadCommand(command))) {
-      // Tab cannot indent here. Like in other read-only text, it moves the focus on.
-      if (isEditCommand(command) && !(command === 'Editor.handleTab' && accessShown && notices.focus('access'))) editBlocked()
+      if (isEditCommand(command)) editBlocked()
       return invoke('Collaboration.raw', editor, 'Editor.handleBlur', [], true)
     }
     const result = await invoke('Collaboration.raw', editor, command, args, preserveFocus)
