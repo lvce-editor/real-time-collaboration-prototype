@@ -380,7 +380,8 @@ observer.observe(document.body, { subtree: true, childList: true })
 const { development } = await fetch('/api/config').then(r => r.json())
 await invoke('Collaboration.log', '')
 if (development) await enter('/api/dev', {})
-else {
+// The user may already have hosted or joined while the configuration loaded.
+else if (!credentials) {
   try {
     const saved = JSON.parse(sessionStorage.getItem('collaboration.credentials') ?? 'null')
     if (saved && typeof saved.session === 'string' && typeof saved.token === 'string' && typeof saved.id === 'string' && (!location.hash || saved.session === location.hash.slice(1))) { credentials = saved; connect() }
