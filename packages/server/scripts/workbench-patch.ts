@@ -1,7 +1,21 @@
-import { cp, readFile, writeFile } from 'node:fs/promises'
+import { cp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { patchEditorSource } from './editor-patch.ts'
+
+// The Web platform reads its extension list from config/extensions.json. The static
+// package does not ship that file, so the renderer loads no language contributions:
+// file icons fall back to the default and editors show no syntax highlighting.
+// The upstream static build writes the same manifests, each with its served path.
+const getExtensionManifests = async (extensions: string, commit: string) => {
+  const manifests = []
+  for (const entry of await readdir(extensions, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    const manifest = JSON.parse(await readFile(join(extensions, entry.name, 'extension.json'), 'utf8'))
+    manifests.push({ ...manifest, path: `/${commit}/extensions/${entry.name}` })
+  }
+  return manifests
+}
 
 export async function buildWorkbench(output: string) {
   const require = createRequire(import.meta.url)
@@ -9,6 +23,8 @@ export async function buildWorkbench(output: string) {
   const config = JSON.parse(await readFile(join(root, 'config.json'), 'utf8'))
   if (config.version !== '0.131.12' || config.commit !== '6803dac') throw new Error('Unsupported LVCE workbench artifact')
   await cp(join(root, 'static'), join(output, 'workbench'), { recursive: true })
+  const commitDirectory = join(output, 'workbench', config.commit)
+  await writeFile(join(commitDirectory, 'config/extensions.json'), JSON.stringify(await getExtensionManifests(join(commitDirectory, 'extensions'), config.commit)))
   const base = join(output, 'workbench', config.commit, 'packages')
   const replace = async (file: string, patches: [string, string][]) => {
     let source = await readFile(file, 'utf8')
