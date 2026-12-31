@@ -2,6 +2,8 @@
 
 A runnable LVCE server experiment: host a text project, share an invitation URL or UUID, approve read-only guests as writers, and edit together with colored participant cursors. Includes a collaboration output channel with persistent Off/Info/Debug/Trace verbosity, multi-client browser tests, and load benchmarks.
 
+![The host edits a tic-tac-toe project in LVCE Editor. The labeled cursors of Alice and Bob and Bob’s selection are visible in the code, next to the shared HTML preview.](docs/demo.png)
+
 ## Run
 
 Requires Node.js 26 and npm. Maintained executable source, tooling, protocol tests, browser tests, and benchmarks use TypeScript. Node.js 26 runs the TypeScript entry points directly with built-in type stripping, and esbuild bundles the browser modules. The JavaScript fixture remains sample project data, and the patch fragment remains JavaScript because it is injected into the pinned upstream editor bundle.
