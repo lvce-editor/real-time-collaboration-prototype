@@ -15,7 +15,7 @@ npm run typecheck
 npm start
 ```
 
-Open http://127.0.0.1:3000 in separate browser profiles. The complete LVCE IDE loads. Open its command palette (Ctrl/Cmd+Shift+P), keep the `>` command prefix, and choose **Collaboration: Session controls**. Use **Host project** for the demo or **Host folder** to import up to 100 text files / 500 kB. **Copy invitation** copies the shareable URL. Guests choose **Join project** and **Request write access**; the host chooses **Participants**, then a reader to approve or a writer to revoke. The real Explorer opens shared files. A file that the host or an approved writer creates there is shared with everyone. **Show Output** opens LVCE’s Collaboration output channel. Imported line endings are normalized to LF. Download individual edited files using **Download file**. These sessions are in memory and expire 30 minutes after the last participant disconnects; a server restart removes them.
+Open http://127.0.0.1:3000 in separate browser profiles. The complete LVCE IDE loads. Select **Collaborate** in the status bar, or open the command palette (Ctrl/Cmd+Shift+P), keep the `>` command prefix, and choose **Collaboration: Session controls**. Use **Host project** for the demo or **Host folder** to import up to 100 text files / 500 kB. **Copy invitation** copies the shareable URL. Opening an invitation offers **Join**. Guests start read-only and [ask for write access](#who-can-edit). The real Explorer opens shared files. A file that the host or an approved writer creates there is shared with everyone. **Show Output** opens LVCE’s Collaboration output channel. Imported line endings are normalized to LF. Download individual edited files using **Download file**. These sessions are in memory and expire 30 minutes after the last participant disconnects; a server restart removes them.
 
 ### Share an HTML preview
 
@@ -24,6 +24,16 @@ Choose **Host folder** and select [`examples/tic-tac-toe`](examples/tic-tac-toe)
 The page's scripts run only in the host's browser. Other participants see a copy of its DOM and styles, and their clicks and keyboard input are sent to the host. Closing the preview on the host closes it for everyone. A guest can close their own copy and reopen it with **Toggle Preview**; a writer can also open a preview that the host has not opened yet. See [the design and its limits](docs/architecture.md#shared-html-preview).
 
 For another machine on a trusted network, run `HOST=0.0.0.0 npm start` and open the host's network address. Use TLS at a reverse proxy for remote use. Invitation holders can read the entire selected project; participant credentials stay in tab session storage. The prototype serves only its own routes, never the underlying LVCE filesystem RPC.
+
+## Who can edit
+
+Guests can read, select and copy, but not edit, until the host allows it. The status bar shows your name and access, for example **user-2: Read-only**. Select it to open the session controls.
+
+1. A guest who tries to edit sees why nothing happens, with a **Request write access** button. Press Tab to reach the button with the keyboard, and Escape to return to the editor.
+2. The host sees who asks, and chooses **Allow** or **Decline**. A dismissed request stays available in the session controls.
+3. The guest is told the answer and can type right away. To change access later, the host chooses **Participants** in the session controls and selects a person.
+
+If the host of an invitation session is offline, the request is shown when they return. In a development session a reloaded page is a new user, so nobody can grant access after the host leaves; restart the dev server.
 
 ## Try automatic development collaboration
 
@@ -39,7 +49,7 @@ The session works on a folder on disk. By default that is `dev-project` in this 
 - Deleting or renaming files in the Explorer does not change the folder. A file deleted on disk stays open in the running session and is written again only when somebody edits it.
 - The limits are those of **Host folder**: 100 text files / 500 kB. Everybody who joins can read all of them. Binary files, symbolic links, `.git`, `node_modules` and names with characters other than ASCII letters, digits, spaces and `_ . -` are left out, and are never overwritten.
 
-Open http://127.0.0.1:3000 in multiple tabs or browsers. This command builds the application and starts one Node.js server, which owns the shared demo session and WebRTC signaling. Each page load gets a fresh `user-N` identity and a distinct color, including duplicated tabs. The first participant is the host; other users start read-only. Use **Collaboration: Session controls → Participants** as host and select a reader to let them edit. Closing the host does not promote another user. Reloading creates a new user; restart the dev server to start a fresh session and host with the files from the folder. Temporary network reconnections within a page retain that page's identity and recover a server snapshot.
+Open http://127.0.0.1:3000 in multiple tabs or browsers. This command builds the application and starts one Node.js server, which owns the shared demo session and WebRTC signaling. Each page load gets a fresh `user-N` identity and a distinct color, including duplicated tabs. The first participant is the host; other users start read-only and can [ask the host for write access](#who-can-edit). Closing the host does not promote another user. Reloading creates a new user; restart the dev server to start a fresh session and host with the files from the folder. Temporary network reconnections within a page retain that page's identity and recover a server snapshot.
 
 Browsers establish reliable ordered WebRTC data channels in a mesh. Node authenticates and routes SDP/ICE, validates edits and signs committed edits/cursors before the originating browser relays them to peers. The server also delivers updates over WebSocket for recovery and fallback; this is deliberately redundant prototype transport. Debug output shows peer connections and received WebRTC updates/cursors. Large payloads (over 60 kB), unavailable peers and browsers without WebRTC/secure-context crypto use WebSocket delivery. No STUN/TURN service is configured: this is intended for localhost or a reachable trusted LAN, not NAT traversal across the internet. Remote browsers need HTTPS for signature verification. The regular `npm start` invitation workflow remains available.
 

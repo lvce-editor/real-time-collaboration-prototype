@@ -3,6 +3,8 @@ import { PeerTransport } from './peer-transport.ts'
 import { isPreviewFile } from './preview-protocol.ts'
 import { PreviewSession } from './preview-session.ts'
 import { canAddProjectFile, maxProjectFiles, maxProjectLength } from './project-files.ts'
+import { accessChange, accessNotice, isEditCommand, isReadCommand, isTypedText, participantItems, requestNotice, requests, sessionActions, sessionNotice, statusItem, type AccessChange, type AccessView, type Member, type Notice, type NoticeAction, type Phase } from './access-view.ts'
+import { Notices } from './notices.ts'
 import { applyLocalText, localOrigin, offsetAt, positionAt, relativeSelections, resolveSelections } from './native/binding.ts'
 
 // The real workbench owns editors, keyboard input, Explorer and Output. These
@@ -19,7 +21,6 @@ await new Promise<void>(resolve => {
 })
 const invoke = runtime.executeCommand as (method: string, ...args: any[]) => Promise<any>
 type Credentials = { session: string; token: string; id: string }
-type Member = { id: string; name: string; role: 'host' | 'writer' | 'reader'; color: string; online: boolean; requested: boolean }
 type Editor = { uid: number; uri: string; x: number; y: number; width: number; height: number }
 type NativeState = { text: string; selections: number[]; rowHeight: number; charWidth: number; deltaX: number; deltaY: number }
 type Cursor = { sequence: number; id: string; file: string; cursor: { anchor: ReturnType<typeof Y.relativePositionToJSON>; head: ReturnType<typeof Y.relativePositionToJSON> } }
@@ -58,6 +59,69 @@ function connect() {
   worker.postMessage({ type: 'connect', url: `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/collaboration`, credentials })
 }
 const canWrite = () => connected && (self?.role === 'host' || self?.role === 'writer')
+// Messages about access. They follow the session state, see access-view.ts.
+// Known once the configuration is loaded. The user may host or join before that.
+let development = false
+let phase: Phase = 'idle', accessShown = false, sessionShown = false, change: AccessChange | undefined, info: Notice | undefined, status = ''
+const dismissed = new Set<string>()
+const notices = new Notices({
+  run: ({ id, args }) => { if (id === 'Reload') location.reload(); else void action(id, args).catch(console.error) },
+  dismiss: key => {
+    if (key === 'access') accessShown = false
+    else if (key === 'session') sessionShown = false
+    else if (key === 'info') info = undefined
+    else dismissed.add(key.slice('request:'.length))
+    refresh()
+  },
+  focusEditor: () => (lastInput?.isConnected ? lastInput : document.querySelector<HTMLElement>('.Editor textarea'))?.focus(),
+})
+let lastInput: HTMLElement | undefined
+const arrivals = new Set<string>()
+function accessView(): AccessView {
+  for (const id of arrivals) if (!members.get(id)?.requested) arrivals.delete(id)
+  for (const member of members.values()) if (member.requested) arrivals.add(member.id)
+  return { phase, development, self, members: [...members.values()], arrivals: [...arrivals] }
+}
+let statusTail = Promise.resolve()
+function refresh() {
+  const view = accessView()
+  const waiting = new Set(requests(view).map(member => member.id))
+  // A person who asks again is shown again.
+  if (view.phase === 'online') for (const id of dismissed) if (!waiting.has(id)) dismissed.delete(id)
+  const access = accessShown ? accessNotice(view, change) : undefined
+  if (!access) accessShown = false
+  notices.update([requestNotice(view, dismissed), access, sessionShown ? sessionNotice(view) : undefined, info].filter(notice => !!notice))
+  const item = statusItem(view), next = JSON.stringify(item)
+  if (next === status) return
+  status = next
+  statusTail = statusTail.then(() => status === next ? invoke('Collaboration.status', item) : undefined).catch(console.error)
+}
+function setPhase(next: Phase) {
+  if (next === 'online') accessShown = !!change
+  else if (next === 'replaced' || next === 'ended') { accessShown = false; sessionShown = true }
+  phase = next
+  refresh()
+}
+function inform(text: string, actions: NoticeAction[] = []) {
+  info = { key: 'info', text, actions, ...(actions.length ? {} : { timeout: 10_000 }) }
+  refresh()
+}
+// Called for every blocked edit, so holding a key must not repeat the message.
+function editBlocked() {
+  if (canWrite() || phase === 'idle' || phase === 'connecting') return
+  if (phase === 'replaced' || phase === 'ended') sessionShown = true
+  else if (accessShown) { const notice = accessNotice(accessView(), change); if (notice) notices.extend(notice) }
+  else { accessShown = true; change = undefined }
+  refresh()
+}
+document.addEventListener('focusin', event => { if (event.target instanceof HTMLElement && event.target.matches('.Editor textarea')) lastInput = event.target })
+document.addEventListener('keydown', event => {
+  if (!(event.target instanceof Element && event.target.matches('.Editor textarea')) || canWrite()) return
+  if (isTypedText(event)) editBlocked()
+  // Tab cannot indent here. Like in other read-only text, it moves the focus on.
+  // Editor commands are queued, so waiting for one would leave the next key in the editor.
+  else if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && accessShown && notices.focus('access')) { event.preventDefault(); event.stopPropagation() }
+}, true)
 const editorFile = (editor: Editor) => editor.uri.slice(root.length)
 async function editors(): Promise<Editor[]> { return invoke('Collaboration.editors') }
 async function state(editor: Editor): Promise<NativeState> { return invoke('Collaboration.state', editor.uid) }
@@ -68,6 +132,7 @@ function keepLocal(file: string, reason: string) {
   if (localFiles.has(file)) return
   localFiles.add(file)
   log('info', 'File is not shared', { file, reason })
+  inform(`${file} is not shared. ${reason}. Only you can see it.`)
 }
 // The Explorer creates files in the local memory filesystem. Writers add them to
 // the project as soon as they are opened, before any cursor or edit refers to them.
@@ -245,8 +310,8 @@ const peers = new PeerTransport(message => worker.postMessage({ type: 'send', me
 function handleTransport(data: any, isCurrent = () => true) {
   void enqueue(async () => {
     if (!isCurrent()) return
-    if (data.type === 'disconnected') { connected = false; peers.reset(); inputPermissions(); log('info', 'Disconnected; editing paused'); if (credentials) reconnectTimer = setTimeout(connect, 1500); return }
-    if (data.type === 'replaced') { connected = false; credentials = undefined; peers.reset(); inputPermissions(); log('info', 'Session opened in another window; editing paused here'); void preview.leave(); return }
+    if (data.type === 'disconnected') { connected = false; peers.reset(); inputPermissions(); if (credentials) setPhase('offline'); log('info', 'Disconnected; editing paused'); if (credentials) reconnectTimer = setTimeout(connect, 1500); return }
+    if (data.type === 'replaced') { connected = false; credentials = undefined; peers.reset(); inputPermissions(); setPhase('replaced'); log('info', 'Session opened in another window; editing paused here'); void preview.leave(); return }
     if (data.type === 'transport-error') { log('info', 'Transport error'); return }
     const message = data.message
     if (!message) return
@@ -259,6 +324,8 @@ function handleTransport(data: any, isCurrent = () => true) {
         connected = false; inputPermissions()
         doc?.destroy(); doc = new Y.Doc(); Y.applyUpdate(doc, decode(message.update))
         if (pending.size) log('info', 'Reconnected to authority; unacknowledged edits may have been discarded', { count: pending.size })
+        // The role can change while this participant is disconnected.
+        change = accessChange(self, message.self)
         pending.clear(); cursors.clear(); localFiles.clear(); self = message.self; files = message.files; members.clear()
         for (const member of message.members) members.set(member.id, member)
         for (const cursor of message.cursors) cursors.set(cursor.id, cursor)
@@ -282,7 +349,7 @@ function handleTransport(data: any, isCurrent = () => true) {
         void preview.start(message.self.role, files, message.preview, opening)
         void opening.then(() => enqueue(async () => {
           if (epoch !== generation || !credentials) return
-          connected = true
+          connected = true; setPhase('online')
           await sync(await capture()); await publishActiveCursor(); preview.republish(); log('info', 'Joined collaboration', { role: self?.role, files: files.length })
         })).catch(console.error)
         break
@@ -303,7 +370,7 @@ function handleTransport(data: any, isCurrent = () => true) {
         // The roster follows its snapshot on the same ordered WebSocket.
       case 'members':
       case 'member': {
-        const couldWrite = canWrite()
+        const couldWrite = canWrite(), before = self
         const changes: Member[] = message.type !== 'member' ? message.members : [message.member]
         for (const member of changes) {
           if (members.get(member.id)?.online !== member.online) peers.member(member)
@@ -311,6 +378,10 @@ function handleTransport(data: any, isCurrent = () => true) {
           if (!member.online) cursors.delete(member.id)
           if (member.id === self?.id) self = member
         }
+        const changed = accessChange(before, self)
+        // Before the first connection completes, the snapshot decides what is shown.
+        if (phase === 'online' && (changed || (self?.requested && !before?.requested))) { change = changed; accessShown = true }
+        inputPermissions(); refresh()
         if (!couldWrite) await shareVisible()
         await presence(); log('info', 'Participants changed', { count: changes.length }); break
       }
@@ -319,8 +390,8 @@ function handleTransport(data: any, isCurrent = () => true) {
         if (message.sequence > (cursors.get(message.id)?.sequence ?? -1)) { cursors.set(message.id, message); await presence() } break
       case 'error':
         log('info', 'Server rejected operation', { reason: message.message })
-        if (message.message === 'Invalid credentials') { connected = false; credentials = undefined; sessionStorage.removeItem('collaboration.credentials'); inputPermissions(); void preview.leave() }
-        else if (pending.size) { connected = false; inputPermissions(); connect() }
+        if (message.message === 'Invalid credentials') { connected = false; credentials = undefined; sessionStorage.removeItem('collaboration.credentials'); inputPermissions(); setPhase('ended'); void preview.leave() }
+        else if (pending.size) { connected = false; inputPermissions(); setPhase('offline'); connect() }
     }
   })
 }
@@ -330,6 +401,7 @@ async function enter(path: string, data: Record<string, unknown>) {
   const result = await response.json()
   if (!response.ok) throw new Error(result.error)
   credentials = result
+  self = undefined; change = undefined; info = undefined; sessionShown = false; dismissed.clear(); setPhase('connecting')
   if (!development) sessionStorage.setItem('collaboration.credentials', JSON.stringify(credentials))
   connect()
 }
@@ -340,12 +412,16 @@ async function importProject() {
   if (selected.length > 100 || selected.reduce((n, f) => n + f.size, 0) > 500_000) throw new Error('Project limit: 100 text files / 500 kB')
   return Object.fromEntries(await Promise.all(selected.map(async file => { const text = await file.text(); if (text.includes('\0')) throw new Error('Only text files are supported'); return [file.webkitRelativePath.split('/').slice(1).join('/'), text] })))
 }
+const failed = (task: string) => (error: unknown): never => {
+  inform(`Could not ${task}. ${error instanceof Error ? error.message : String(error)}.`)
+  throw error
+}
 async function action(id?: string, args: any = {}) {
   if (!id) {
-    const choices = !credentials ? ['Host project', 'Host folder', 'Join project'] : ['Participants', 'Copy invitation', 'Request write access', ...(files.some(isPreviewFile) ? ['Open HTML preview'] : []), 'Download file', 'Log verbosity', 'Show Output', 'Leave']
-    const choice = await invoke('Collaboration.pick', choices.map(label => ({ label })))
+    const choices: NoticeAction[] = credentials ? sessionActions(accessView(), { preview: files.some(isPreviewFile) }) : ['Host project', 'Host folder', 'Join project'].map(id => ({ id, label: id }))
+    const choice: NoticeAction | undefined = await invoke('Collaboration.pick', choices)
     if (!choice) return
-    id = typeof choice === 'string' ? choice : choice.label
+    id = choice.id; args = choice.args ?? args
   }
   switch (id) {
     case 'Host project': case 'Host folder': case 'Join project': {
@@ -353,13 +429,15 @@ async function action(id?: string, args: any = {}) {
       if (!name) return
       if (id === 'Join project') {
         const session = args.session ?? (location.hash.slice(1) || await invoke('Collaboration.input', { placeholder: 'Invitation UUID' }))
-        if (session) await enter('/api/join', { name, session })
-      } else await enter('/api/create', { name, files: args.files ?? (id === 'Host folder' ? await importProject() : undefined) })
+        if (session) await enter('/api/join', { name, session }).catch(failed('join the project'))
+      } else {
+        const project = args.files ?? (id === 'Host folder' ? await importProject().catch(failed('read the folder')) : undefined)
+        await enter('/api/create', { name, files: project }).catch(failed('host the project'))
+      }
       break
     }
     case 'Participants': {
-      const picks = [...members.values()].map(m => ({ label: `${m.name} · ${m.role}${m.online ? '' : ' · offline'}${m.requested ? ' · requests write access' : ''}`, id: m.id }))
-      const selected = await invoke('Collaboration.pick', picks)
+      const selected = await invoke('Collaboration.pick', participantItems(accessView()))
       if (self?.role === 'host' && selected?.id && selected.id !== self.id) { const member = members.get(selected.id)!; send({ type: 'permission', id: member.id, role: member.role === 'writer' ? 'reader' : 'writer' }) }
       break
     }
@@ -370,7 +448,14 @@ async function action(id?: string, args: any = {}) {
       if (file) await preview.open(file)
       break
     }
-    case 'Copy invitation': if (credentials) await navigator.clipboard.writeText(`${location.origin}/#${credentials.session}`); break
+    case 'Copy invitation': {
+      if (!credentials) break
+      const invitation = `${location.origin}/#${credentials.session}`
+      // Browsers offer no clipboard to pages from other machines without HTTPS.
+      const copied = await Promise.resolve().then(() => navigator.clipboard.writeText(invitation)).then(() => true, () => false)
+      inform(copied ? 'Invitation copied. People who open the link can read the project and ask for write access.' : `Copy this invitation: ${invitation}`)
+      break
+    }
     case 'Log verbosity': {
       const selected = args.level ?? await invoke('Collaboration.pick', ['off', 'info', 'debug', 'trace'].map(label => ({ label })))
       if (selected) { logLevel = typeof selected === 'string' ? selected : selected.label; localStorage.setItem('collaboration.logLevel', logLevel) } break
@@ -382,7 +467,7 @@ async function action(id?: string, args: any = {}) {
       const url = URL.createObjectURL(new Blob([sharedText(currentFile)?.toString() ?? await invoke('Collaboration.readFile', currentFile)], { type: 'text/plain' }))
       const link = document.createElement('a'); link.href = url; link.download = currentFile.split('/').at(-1)!; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); break
     }
-    case 'Leave': generation++; credentials = undefined; connected = false; clearTimeout(reconnectTimer); peers.reset(); worker.postMessage({ type: 'disconnect' }); doc?.destroy(); doc = undefined; sessionStorage.removeItem('collaboration.credentials'); cursors.clear(); await preview.leave(); await invoke('Collaboration.closeEditors'); for (const overlay of overlays.values()) overlay.remove(); overlays.clear(); inputPermissions(); break
+    case 'Leave': generation++; credentials = undefined; connected = false; clearTimeout(reconnectTimer); peers.reset(); worker.postMessage({ type: 'disconnect' }); doc?.destroy(); doc = undefined; sessionStorage.removeItem('collaboration.credentials'); cursors.clear(); await preview.leave(); await invoke('Collaboration.closeEditors'); for (const overlay of overlays.values()) overlay.remove(); overlays.clear(); inputPermissions(); self = undefined; members.clear(); info = undefined; setPhase('idle'); break
     default: throw new Error(`Unknown collaboration action: ${id}`)
   }
 }
@@ -407,8 +492,10 @@ const bridge = {
     await share(editor)
     const file = editorFile(editor), text = sharedText(file)
     const before = await state(editor)
-    const navigation = /\.(cursor|select|handle(Mouse|Pointer|ScrollBar)|handleWheel|handleFocus|handleBlur|handleKeyUp|resize)/.test(command)
-    if (!doc || (!canWrite() && !navigation)) return invoke('Collaboration.raw', editor, 'Editor.handleBlur', [], true)
+    if (!doc || (!canWrite() && !isReadCommand(command))) {
+      if (isEditCommand(command)) editBlocked()
+      return invoke('Collaboration.raw', editor, 'Editor.handleBlur', [], true)
+    }
     const result = await invoke('Collaboration.raw', editor, command, args, preserveFocus)
     const after = await state(editor)
     if (!canWrite() && after.text !== before.text) await invoke('Collaboration.snapshot', editor, before.text, before.selections)
@@ -422,16 +509,18 @@ Object.assign(globalThis, { lvceCollaboration: bridge })
 // collaboration command queue. Native user input and incoming updates do.
 const observer = new MutationObserver(() => { inputPermissions(); followEditors() })
 observer.observe(document.body, { subtree: true, childList: true })
-const { development } = await fetch('/api/config').then(r => r.json())
+refresh()
+;({ development } = await fetch('/api/config').then(r => r.json()))
 await invoke('Collaboration.log', '')
 if (development) await enter('/api/dev', {})
 // The user may already have hosted or joined while the configuration loaded.
 else if (!credentials) {
   try {
     const saved = JSON.parse(sessionStorage.getItem('collaboration.credentials') ?? 'null')
-    if (saved && typeof saved.session === 'string' && typeof saved.token === 'string' && typeof saved.id === 'string' && (!location.hash || saved.session === location.hash.slice(1))) { credentials = saved; connect() }
+    if (saved && typeof saved.session === 'string' && typeof saved.token === 'string' && typeof saved.id === 'string' && (!location.hash || saved.session === location.hash.slice(1))) { credentials = saved; setPhase('connecting'); connect() }
   } catch { sessionStorage.removeItem('collaboration.credentials') }
+  if (!credentials && location.hash.length > 1) inform('You are invited to a shared project. You can read it right away and ask for write access.', [{ id: 'Join project', label: 'Join' }])
 }
 // A mirrored form has no page to submit to; the default action would reload the workbench.
 document.addEventListener('submit', event => { if (preview.mode === 'guest' && (event.target as Element).closest('.Preview')) event.preventDefault() }, true)
-window.addEventListener('beforeunload', () => { clearTimeout(reconnectTimer); preview.dispose(); peers.reset(); observer.disconnect(); worker.terminate(); doc?.destroy() })
+window.addEventListener('beforeunload', () => { clearTimeout(reconnectTimer); preview.dispose(); notices.dispose(); peers.reset(); observer.disconnect(); worker.terminate(); doc?.destroy() })

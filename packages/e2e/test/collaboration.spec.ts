@@ -30,7 +30,7 @@ test('invitations, read-only guest, approval, propagation and revocation', async
     await editor(p.guest).locator('textarea').focus(); await p.guest.keyboard.insertText('DENIED'); await expect(editor(p.host)).not.toContainText('DENIED')
     await action(p.guest, 'Request write access')
     const participants = action(p.host, 'Participants')
-    await p.host.getByRole('option').filter({ hasText: 'Guest · reader' }).click()
+    await p.host.getByRole('option').filter({ hasText: 'Guest · read-only' }).click()
     await participants
     await expect(p.guest.locator('body')).toHaveAttribute('data-collaboration-readonly', 'false')
     await append(p.guest, 'Guest contribution')
