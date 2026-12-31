@@ -166,6 +166,18 @@ test('remote cursor aligns with rendered text', async ({ browser }) => {
     }).toBeLessThanOrEqual(2)
   } finally { await p.close(); await otherBrowser?.close() }
 })
+test('hosting while the workbench still starts connects only once', async ({ page }) => {
+  let release = () => {}
+  const loaded = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/api/config', async route => { await loaded; await route.continue() })
+  await page.goto('/'); await action(page, 'Host project', { name: 'Host' }); await joined(page)
+  const roster = async () => (await snapshot(page)).log.split('Participants changed').length
+  const before = await roster()
+  const response = page.waitForResponse('**/api/config'); release(); await response
+  await page.waitForTimeout(1_500)
+  expect(await roster()).toBe(before)
+  expect((await snapshot(page)).log.split('Joined collaboration')).toHaveLength(2)
+})
 test('reload reconnects with retained writer identity and project', async ({ browser }) => {
   const p = await pair(browser)
   try {
