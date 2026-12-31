@@ -20,6 +20,7 @@ type ProtocolMessage = {
   self?: { id: string; role: string }
   member?: { id: string; name: string; role: string; online: boolean; requested: boolean }
   files?: string[]
+  file?: string
   preview?: unknown
   event?: unknown
 }

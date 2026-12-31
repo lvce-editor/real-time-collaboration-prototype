@@ -67,6 +67,12 @@ export class PreviewSession {
     })
   }
 
+  // The first HTML file of a project turns the preview on.
+  fileAdded(role: string, files: string[], file: string): void {
+    this.files = files
+    if (!this.mode && isPreviewFile(file)) void this.start(role, files)
+  }
+
   // The server forgets the preview when the host disconnects.
   republish(): void {
     if (this.mode !== 'host' || !this.published) return

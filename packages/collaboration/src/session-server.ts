@@ -7,6 +7,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import * as Y from 'yjs'
 import { fileURLToPath } from 'node:url'
+import { canAddProjectFile, isProjectPath, maxProjectFiles, maxProjectLength } from './project-files.ts'
 import { isPreviewFile, parsePreviewEvent, parsePreviewState, type PreviewState } from './preview-protocol.ts'
 
 type Role = 'host' | 'reader' | 'writer'
@@ -16,6 +17,7 @@ type CursorPosition = { anchor: RelativePositionJSON; head: RelativePositionJSON
 type ClientMessage =
   | { type: 'hello'; session: string; token: string; presence?: 'batched' }
   | { type: 'update'; update: string; sequence: number }
+  | { type: 'create-file'; file: string }
   | { type: 'request-write' }
   | { type: 'permission'; id: string; role: 'reader' | 'writer' }
   | { type: 'cursor'; file: string; cursor: CursorPosition }
@@ -126,10 +128,10 @@ export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001,
     if (sessions.size >= maxSessions) throw new Error('Server session limit reached')
     if (!files || typeof files !== 'object' || Array.isArray(files)) throw new Error('Invalid project')
     const entries = Object.entries(files)
-    if (!entries.length || entries.length > 100 || JSON.stringify(files).length > 500_000) throw new Error('Project limit: 100 text files / 500 kB')
+    if (!entries.length || entries.length > maxProjectFiles || JSON.stringify(files).length > maxProjectLength) throw new Error('Project limit: 100 text files / 500 kB')
     const doc = new Y.Doc()
     for (const [path, text] of entries) {
-      if (!/^[\w. -]+(?:\/[\w. -]+)*$/.test(path) || path.split('/').some(x => x === '..' || x === '.') || path.length > 200 || typeof text !== 'string') throw new Error('Invalid text file')
+      if (!isProjectPath(path) || typeof text !== 'string') throw new Error('Invalid text file')
       doc.getText(path).insert(0, text.replace(/\r\n?/g, '\n'))
     }
     const session: Session = { id: randomUUID(), doc, files: entries.map(([path]) => path), members: new Map(), touched: Date.now() }
@@ -222,6 +224,15 @@ export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001,
             broadcast(session, { type: 'update', update: message.update }, socket)
             relay(session, participant, { type: 'update', update: message.update })
             send(socket, { type: 'ack', sequence: message.sequence })
+            break
+          }
+          case 'create-file': {
+            if (participant.role === 'reader') throw new Error('Write access required')
+            // Two participants can create the same file at the same time.
+            if (session.files.includes(message.file)) break
+            if (!canAddProjectFile(session.files, message.file)) throw new Error('Invalid text file')
+            session.files.push(message.file)
+            broadcast(session, { type: 'file', file: message.file }, socket)
             break
           }
           case 'request-write':
