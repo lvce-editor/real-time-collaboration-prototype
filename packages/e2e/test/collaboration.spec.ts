@@ -118,6 +118,22 @@ test('colored participant cursors follow edits and disappear on departure', asyn
     await action(p.guest, 'Leave'); await expect(p.host.locator('.remote-cursor')).toHaveCount(0)
   } finally { await p.close() }
 })
+test('switching files shows only the peers of the visible file and downloads it', async ({ browser }) => {
+  const p = await pair(browser), context = await browser.newContext()
+  try {
+    const other = await context.newPage(); await other.goto(p.invitation); await action(other, 'Join project', { name: 'Other' }); await joined(other)
+    await openFile(other, 'src/main.js')
+    const labels = p.host.locator('.remote-cursor-label')
+    // Merely opening or switching files must be enough, without typing in them.
+    await expect(labels).toHaveText(['GGuest'])
+    await openFile(p.host, 'src/main.js'); await expect(labels).toHaveText(['OOther'])
+    await expect(p.guest.locator('.remote-cursor-label')).toHaveCount(0)
+    const download = p.host.waitForEvent('download'); await action(p.host, 'Download file')
+    expect((await download).suggestedFilename()).toBe('main.js')
+    await p.host.getByRole('tab').filter({ hasText: 'README.md' }).click(); await expect(labels).toHaveText(['GGuest'])
+    await expect(p.guest.locator('.remote-cursor-label')).toHaveText(['HHost'])
+  } finally { await context.close(); await p.close() }
+})
 test('remote cursor aligns with rendered text', async ({ browser }) => {
   const otherBrowser = browser.browserType().name() === 'firefox' ? await chromium.launch() : undefined
   const p = await (otherBrowser ? pairAcross(browser, otherBrowser) : pair(browser))
@@ -160,6 +176,25 @@ test('reload reconnects with retained writer identity and project', async ({ bro
     await expect(p.guest.locator('body')).toHaveAttribute('data-collaboration-readonly', 'false')
     await expect(editor(p.guest)).toContainText('Retained edit')
     expect((await snapshot(p.host)).members.length).toBe(2)
+  } finally { await p.close() }
+})
+test('opening the same participant in a second tab moves the session there', async ({ browser }) => {
+  const p = await pair(browser)
+  try {
+    await grant(p.host, p.guest)
+    const key = 'collaboration.credentials', stored = await p.guest.evaluate((key: string) => sessionStorage.getItem(key), key)
+    const tab = await p.gc.newPage()
+    // Duplicating a tab copies its session storage.
+    await tab.addInitScript(([key, value]: string[]) => sessionStorage.setItem(key, value), [key, stored])
+    await tab.goto(p.invitation); await joined(tab)
+    await expect.poll(async () => (await snapshot(p.guest)).log).toContain('Session opened in another window')
+    // Longer than the reconnect delay: the tabs must not keep evicting each other.
+    await tab.waitForTimeout(4_000)
+    expect((await snapshot(tab)).log.split('Joined collaboration')).toHaveLength(2)
+    await expect(p.guest.locator('body')).toHaveAttribute('data-collaboration-connected', 'false')
+    await expect(p.guest.locator('body')).toHaveAttribute('data-collaboration-readonly', 'true')
+    await append(tab, 'From the new tab'); await expect(editor(p.host)).toContainText('From the new tab')
+    expect((await snapshot(p.host)).members).toHaveLength(2)
   } finally { await p.close() }
 })
 test('transport reconnect disables edits while offline and catches up', async ({ browser }) => {
@@ -243,6 +278,20 @@ test('rejected native edits are discarded on authoritative reconnect', async ({ 
     await expect.poll(async () => (await snapshot(p.guest)).self.role).toBe('reader')
     await expect(p.guest.locator('body')).toHaveAttribute('data-collaboration-connected', 'true')
     await grant(p.host, p.guest); await append(p.guest, 'ACCEPTED'); await expect(editor(p.host)).toContainText('ACCEPTED')
+  } finally { await p.close() }
+})
+test('replacing an emoji with a similar one does not corrupt it', async ({ browser }) => {
+  const p = await pair(browser)
+  try {
+    await grant(p.host, p.guest)
+    const text = async (page: any) => (await snapshot(page)).texts['README.md']
+    // Both emoji start with the same UTF-16 code unit.
+    for (const emoji of ['😀', '😃']) {
+      await editor(p.guest).locator('textarea').focus()
+      await p.guest.keyboard.press('ControlOrMeta+a'); await p.guest.keyboard.insertText(emoji)
+      await expect.poll(() => text(p.guest)).toBe(emoji); await expect.poll(() => text(p.host)).toBe(emoji)
+    }
+    await append(p.guest, 'still editable'); await expect.poll(() => text(p.host)).toBe('😃still editable')
   } finally { await p.close() }
 })
 test('typing after remote updates supports native newline and local undo', async ({ browser }) => {

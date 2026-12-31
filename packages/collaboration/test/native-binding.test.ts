@@ -24,6 +24,24 @@ test('native inserts and deletes converge without echoing remote changes', () =>
   } finally { a.destroy(); b.destroy() }
 })
 
+test('edits next to a shared surrogate half keep whole characters', () => {
+  for (const [before, after] of [
+    ['a😀b', 'a😃b'], // same first half
+    ['a😀b', 'a🨀b'], // same second half
+    ['😀', '😃😀'], ['😀', '😀😃'], ['😀😀', '😀'], ['😀', ''], ['', '😀'], ['x😀', '😀'],
+  ]) {
+    const local = new Y.Doc(), remote = new Y.Doc()
+    try {
+      local.getText('file').insert(0, before)
+      Y.applyUpdate(remote, Y.encodeStateAsUpdate(local))
+      local.on('update', update => Y.applyUpdate(remote, update, 'remote'))
+      applyLocalText(local.getText('file'), before, after)
+      assert.equal(local.getText('file').toString(), after)
+      assert.equal(remote.getText('file').toString(), after)
+    } finally { local.destroy(); remote.destroy() }
+  }
+})
+
 test('native selections retain their CRDT anchors through remote multiline edits', () => {
   const doc = new Y.Doc()
   try {

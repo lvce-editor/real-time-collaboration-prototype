@@ -45,7 +45,13 @@ class WebSocketTransport {
         if (this.socket === socket) postMessage({ type: 'message', message })
       }).catch(() => { if (this.socket === socket) { this.disconnect(); postMessage({ type: 'disconnected' }) } }).finally(() => { queued.count--; queued.bytes -= bytes })
     }
-    socket.onclose = () => { if (this.socket === socket) { this.socket = undefined; clearInterval(this.heartbeat); postMessage({ type: 'disconnected' }) } }
+    socket.onclose = event => {
+      if (this.socket !== socket) return
+      this.socket = undefined
+      clearInterval(this.heartbeat)
+      // Reconnecting a replaced connection would evict its successor in turn.
+      postMessage({ type: event.reason === 'Connection replaced' ? 'replaced' : 'disconnected' })
+    }
     socket.onerror = () => postMessage({ type: 'transport-error' })
   }
   send(message: TransportMessage): void {
