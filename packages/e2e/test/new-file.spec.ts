@@ -1,18 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { converged, focus, grant, group, joined, joins, logOf, nativeState, openFile, texts, type } from './workbench.ts'
-const tab = (page: Page, name: string) => page.getByRole('tab').filter({ hasText: name })
-const treeItem = (page: Page, name: string) => page.getByRole('treeitem', { name, exact: true })
-async function createFile(page: Page, name: string) {
-  const explorer = page.locator('.Explorer')
-  const { height } = (await explorer.boundingBox())!
-  await explorer.click({ button: 'right', position: { x: 60, y: height - 40 } })
-  await page.getByRole('menuitem', { name: 'New File' }).click()
-  await expect(explorer.locator('input')).toBeFocused()
-  await page.keyboard.type(name)
-  await page.keyboard.press('Enter')
-  await expect(tab(page, name)).toBeVisible()
-  await expect.poll(async () => (await nativeState(page)).file).toBe(name)
-}
+import { converged, createFile, focus, grant, group, joined, joins, logOf, nativeState, openFile, tab, texts, treeItem, type } from './workbench.ts'
 // A rejected operation reconnects, which would close the tab of the new file.
 async function expectStillOpen(page: Page, name: string, before: number) {
   await page.waitForTimeout(2500)

@@ -43,7 +43,7 @@ export async function faultyNetwork(target = 3000) {
 }
 
 // A separate collaboration server that tests may stop without affecting others.
-export async function startServer(port?: number) {
+export async function startServer(port?: number, args: string[] = []) {
   if (!port) {
     const probe = createServer().listen(0, '127.0.0.1')
     await once(probe, 'listening')
@@ -51,7 +51,7 @@ export async function startServer(port?: number) {
     probe.close(); await once(probe, 'close')
   }
   const url = `http://127.0.0.1:${port}`
-  const child = spawn(process.execPath, ['--no-experimental-webstorage', fileURLToPath(new URL('../../server/src/server.ts', import.meta.url))], { env: { ...process.env, PORT: String(port) }, stdio: 'ignore' })
+  const child = spawn(process.execPath, ['--no-experimental-webstorage', fileURLToPath(new URL('../../server/src/server.ts', import.meta.url)), ...args], { env: { ...process.env, PORT: String(port) }, stdio: 'ignore' })
   const stop = async () => {
     if (child.exitCode !== null || child.signalCode !== null) return
     const exited = once(child, 'exit')

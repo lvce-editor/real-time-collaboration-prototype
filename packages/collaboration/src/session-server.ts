@@ -7,7 +7,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import * as Y from 'yjs'
 import { fileURLToPath } from 'node:url'
-import { canAddProjectFile, isProjectPath, maxProjectFiles, maxProjectLength } from './project-files.ts'
+import { canAddProjectFile, isProjectPath, maxProjectFiles, maxProjectLength, sampleFiles } from './project-files.ts'
+import type { ProjectFolder } from './project-folder.ts'
 import { isPreviewFile, parsePreviewEvent, parsePreviewState, type PreviewState } from './preview-protocol.ts'
 
 type Role = 'host' | 'reader' | 'writer'
@@ -31,7 +32,7 @@ type ServerMessage = Record<string, unknown> & { type: string }
 type PublishedCursor = { type: 'cursor'; id: string; file: string; cursor: CursorPosition; sequence: number }
 type Participant = { id: string; token: string; name: string; role: Role; color: string; requested: boolean; socket?: WebSocket; cursor?: PublishedCursor }
 type Session = { id: string; doc: Y.Doc; files: string[]; members: Map<string, Participant>; touched: number; preview?: PreviewState; development?: boolean; presence?: ReturnType<typeof setTimeout>; changes?: ReturnType<typeof publicMember>[]; snapshots?: Map<WebSocket, Participant>; snapshotTimer?: ReturnType<typeof setTimeout> }
-export type CreateOptions = { idleMs?: number; maxMembers?: number; maxSessions?: number; development?: boolean }
+export type CreateOptions = { idleMs?: number; maxMembers?: number; maxSessions?: number; development?: boolean; /** Backs the development session; other sessions stay in memory. */ folder?: ProjectFolder }
 
 declare module 'ws' {
   interface WebSocket { alive?: boolean; batchedPresence?: boolean }
@@ -50,7 +51,7 @@ const send = (socket: WebSocket | undefined, message: ServerMessage | Buffer, bi
   if (socket.bufferedAmount > 2_000_000) return socket.close(1013, 'Slow consumer; reconnect for snapshot')
   socket.send(Buffer.isBuffer(message) ? message : JSON.stringify(message), { binary })
 }
-export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001, maxSessions = 100, development = false }: CreateOptions = {}) {
+export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001, maxSessions = 100, development = false, folder }: CreateOptions = {}) {
   const keys = generateKeyPairSync('ed25519')
   let developmentSession: string | undefined
   let peerSequence = 0
@@ -124,7 +125,7 @@ export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001,
     return p
   }
   const credentials = (session: Session, p: Participant): Credentials => ({ session: session.id, token: p.token, id: p.id })
-  const create = (name: unknown, files: Record<string, string> = { 'README.md': '# Shared project\n\nEdit together.\n', 'src/main.js': 'console.log("Hello collaborators")\n' }): Credentials => {
+  const create = (name: unknown, files: Readonly<Record<string, string>> = sampleFiles): Credentials => {
     if (sessions.size >= maxSessions) throw new Error('Server session limit reached')
     if (!files || typeof files !== 'object' || Array.isArray(files)) throw new Error('Invalid project')
     const entries = Object.entries(files)
@@ -144,15 +145,28 @@ export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001,
     if (!session) throw new Error('Session unavailable or expired')
     return credentials(session, member(session, name, 'reader'))
   }
-  const joinDevelopment = (): Credentials => {
+  const liveDevelopmentSession = (): Session | undefined => developmentSession ? sessions.get(developmentSession) : undefined
+  let loading: Promise<Record<string, string>> | undefined
+  const joinDevelopment = async (): Promise<Credentials> => {
     if (!development) throw new Error('Development session disabled')
-    if (!developmentSession || !sessions.has(developmentSession)) {
-      const host = create('user-1')
+    // The first participants can arrive together and must share one session.
+    let files: Record<string, string> | undefined
+    if (folder && !liveDevelopmentSession()) files = await (loading ??= folder.load().finally(() => { loading = undefined }))
+    if (closing) throw new Error('Server is closing')
+    const session = liveDevelopmentSession()
+    if (!session) {
+      const host = create('user-1', files)
       developmentSession = host.session
-      sessions.get(host.session)!.development = true
+      const created = sessions.get(host.session)!
+      created.development = true
+      folder?.start({
+        doc: created.doc,
+        files: created.files,
+        addFile: file => { created.files.push(file); broadcast(created, { type: 'file', file }) },
+        applyUpdate: update => { Y.applyUpdate(created.doc, update); broadcast(created, { type: 'update', update: encode(update) }) },
+      })
       return host
     }
-    const session = sessions.get(developmentSession)!
     return join(session.id, `user-${session.members.size + 1}`)
   }
   // Only authority-approved payloads may be relayed over untrusted peer channels.
@@ -221,6 +235,7 @@ export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001,
               if (Y.encodeStateAsUpdate(probe).length > 2_000_000) throw new Error('Project state limit reached')
             } finally { probe.destroy() }
             Y.applyUpdate(session.doc, update)
+            if (session.development) folder?.schedule()
             broadcast(session, { type: 'update', update: message.update }, socket)
             relay(session, participant, { type: 'update', update: message.update })
             send(socket, { type: 'ack', sequence: message.sequence })
@@ -232,6 +247,7 @@ export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001,
             if (session.files.includes(message.file)) break
             if (!canAddProjectFile(session.files, message.file)) throw new Error('Invalid text file')
             session.files.push(message.file)
+            if (session.development) folder?.schedule()
             broadcast(session, { type: 'file', file: message.file }, socket)
             break
           }
@@ -308,8 +324,9 @@ export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001,
   const sweep = setInterval(() => {
     for (const [id, session] of sessions) {
       if (Date.now() - session.touched > idleMs && ![...session.members.values()].some(p => p.socket)) {
-        session.doc.destroy()
         sessions.delete(id)
+        if (session.development && folder) void folder.stop().finally(() => session.doc.destroy())
+        else session.doc.destroy()
       }
     }
   }, Math.min(idleMs, 60_000))
@@ -332,7 +349,7 @@ export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001,
           if (body.length > 600_000) throw new Error('Request too large')
         }
         const input = JSON.parse(body) as { name?: unknown; files?: Record<string, string>; session?: string }
-        const result = path === '/api/dev' ? joinDevelopment() : path === '/api/create' ? create(input.name, input.files) : join(input.session ?? '', input.name)
+        const result = path === '/api/dev' ? await joinDevelopment() : path === '/api/create' ? create(input.name, input.files) : join(input.session ?? '', input.name)
         res.setHeader('Content-Type', 'application/json')
         res.end(JSON.stringify(result))
       } else if (req.method === 'GET' && path === '/api/config') {
@@ -374,6 +391,7 @@ export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001,
     clearInterval(heartbeat)
     for (const socket of wss.clients) socket.terminate()
     await new Promise(resolve => wss.close(resolve))
+    await folder?.stop()
     for (const session of sessions.values()) session.doc.destroy()
     sessions.clear()
   }

@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./server": "./src/session-server.ts",
+    "./project-folder": "./src/project-folder.ts",
     "./testing": "./test/helpers.ts"
   },
   "scripts": {
