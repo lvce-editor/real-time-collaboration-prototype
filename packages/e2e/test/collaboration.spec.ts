@@ -48,6 +48,27 @@ test('concurrent editors keep both contributions and converge', async ({ browser
     await expect.poll(async () => (await documentText(p.host)) === (await documentText(p.guest))).toBe(true)
   } finally { await p.close() }
 })
+test('focusing, typing and remote edits in the shared editor log no console errors', async ({ browser }) => {
+  const p = await pair(browser)
+  const errors: string[] = []
+  for (const [name, page] of [['host', p.host], ['guest', p.guest]] as const) {
+    page.on('console', message => { if (message.type() === 'error') errors.push(`${name}: ${message.text()}`) })
+    page.on('pageerror', error => errors.push(`${name}: ${error.message}`))
+  }
+  try {
+    // Clicking focuses the editor through the collaboration command path, which must not forward
+    // focus or widget commands to the renderer process.
+    await grant(p.host, p.guest)
+    await editor(p.host).locator('.EditorRow').first().click()
+    await append(p.host, ' host')
+    await editor(p.guest).locator('.EditorRow').first().click()
+    await append(p.guest, ' guest')
+    await p.guest.keyboard.press('ArrowLeft'); await p.guest.keyboard.press('Backspace')
+    await expect.poll(async () => (await documentText(p.host)) === (await documentText(p.guest))).toBe(true)
+    await expect(editor(p.host)).toContainText('host')
+    expect(errors).toEqual([])
+  } finally { await p.close() }
+})
 test('published collaboration demo shows four participants collaborating for one minute', async ({ browser }) => {
   test.setTimeout(120_000)
   const videoDir = process.env.DEMO_VIDEO_DIR ? resolve(process.env.GITHUB_WORKSPACE ?? process.cwd(), process.env.DEMO_VIDEO_DIR) : undefined

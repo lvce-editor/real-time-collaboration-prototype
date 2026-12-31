@@ -63,9 +63,15 @@ export async function buildWorkbench(output: string) {
 const commandMap = {
   'Collaboration.raw': async (editor, command, args, preserveFocus) => {
     await actualInvoke(command, editor.uid, ...args);
-    const result = await renderPendingEditors(editor, preserveFocus);
-    await invoke$K('Viewlet.executeCommands', reconcile$1(result.commands.map(c => typeof c[0] === 'string' && c[0].startsWith('Viewlet.') ? c : ['Viewlet.send', editor.uid, ...c])));
-    return result;
+    const rendered = await renderPendingEditors(editor, preserveFocus);
+    // Like the native editor, reconcile$1 applies widget ownership declarations in
+    // the worker, and focus commands (Viewlet.setFocusContext and friends) are applied
+    // by updateDynamicFocusContext. The renderer process has no handler for either,
+    // so only the remaining commands are forwarded.
+    const commands = reconcile$1(rendered.commands);
+    updateDynamicFocusContext(commands);
+    await invoke$K('Viewlet.executeCommands', commands.map(c => typeof c[0] === 'string' && c[0].startsWith('Viewlet.') ? c : ['Viewlet.send', editor.uid, ...c]));
+    return { ...rendered, commands };
   },
   // Settles once an editor command was applied. Other commands may wait for the
   // user, for example in a quick pick, and must not hold back later input.
