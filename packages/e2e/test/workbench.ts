@@ -132,3 +132,16 @@ export async function group(browser: Browser, names: string[], { files, writers 
   } catch (error) { await close(); throw error }
   return { host: owner.page, guests, all: [owner.page, ...names.map(name => guests[name])], id, close }
 }
+export const tab = (page: Page, name: string) => page.getByRole('tab').filter({ hasText: name })
+export const treeItem = (page: Page, name: string) => page.getByRole('treeitem', { name, exact: true })
+export async function createFile(page: Page, name: string) {
+  const explorer = page.locator('.Explorer')
+  const { height } = (await explorer.boundingBox())!
+  await explorer.click({ button: 'right', position: { x: 60, y: height - 40 } })
+  await page.getByRole('menuitem', { name: 'New File' }).click()
+  await expect(explorer.locator('input')).toBeFocused()
+  await page.keyboard.type(name)
+  await page.keyboard.press('Enter')
+  await expect(tab(page, name)).toBeVisible()
+  await expect.poll(async () => (await nativeState(page)).file).toBe(name)
+}

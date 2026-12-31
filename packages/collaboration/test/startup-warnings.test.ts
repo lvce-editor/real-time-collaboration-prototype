@@ -1,9 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer, type AddressInfo } from 'node:net'
 import { once } from 'node:events'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 // Runs the same node command as the root package.json script, without npm in between,
 // so the child can be stopped reliably on every platform.
@@ -27,7 +29,9 @@ const getFreePort = async (): Promise<number> => {
 const startWithoutWarnings = async (scriptName: string) => {
   const { scripts } = JSON.parse(await readFile(new URL('package.json', rootDirectory), 'utf8'))
   const port = await getFreePort()
-  const child = spawn(process.execPath, getNodeArguments(scripts[scriptName]), {
+  // Not the default folder: that one belongs to whoever works on this checkout.
+  const folder = await mkdtemp(join(tmpdir(), 'collaboration-dev-'))
+  const child = spawn(process.execPath, [...getNodeArguments(scripts[scriptName]), `--folder=${folder}`], {
     cwd: rootDirectory,
     env: { ...process.env, PORT: String(port), HOST: '127.0.0.1' },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -49,6 +53,7 @@ const startWithoutWarnings = async (scriptName: string) => {
   } finally {
     child.kill('SIGKILL')
     await exited
+    await rm(folder, { recursive: true, force: true, maxRetries: 5 })
   }
 }
 

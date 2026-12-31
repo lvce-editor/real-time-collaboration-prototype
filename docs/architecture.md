@@ -47,7 +47,7 @@ Not mirrored: canvas content, `alert` dialogs (shown on the host), pointer movem
 
 ## Scope and scaling
 
-Projects support creating and editing text files, switching files, selecting a folder on session creation, and downloading edited files. Renaming/deleting files, sharing empty folders, binary assets, terminals, shared debugging, disk synchronization, offline editing, and undo semantics spanning permission revocation are outside this experiment.
+Projects support creating and editing text files, switching files, selecting a folder on session creation, and downloading edited files. Renaming/deleting files, sharing empty folders, binary assets, terminals, shared debugging, disk synchronization of hosted projects, offline editing, and undo semantics spanning permission revocation are outside this experiment.
 
 The benchmark launches real protocol clients and complete presence traffic on loopback. Up to ten writers concurrently insert distinct markers, then every replica is checked against authority with all markers retained and no unexpected disconnects. Capacity uses separate server and load-generator processes and a 200-at-a-time connection ramp. The original combined-process, 20-at-a-time ramp remains a separate diagnostic, including failed levels. Each level retains a 45-second deadline and 768 MiB JS heap per process; separate mode has two processes, combined mode has one. RSS includes memory outside that heap. Measurements include setup, delivery latency p50/p95, throughput, CPU, event-loop delay, traffic, connected sockets and separate server/client peak memory. The load generator caches immutable decoded presence frames (8 rosters and 128 delta frames) to avoid repeated decoding by simulated clients in one process. Real browser processes do not share these caches. Neither mode is a browser/WebRTC capacity estimate.
 
@@ -57,9 +57,17 @@ The workbench applies an entire batch before refreshing presence. Late joins rec
 
 The server also probes WebSocket liveness every 30 seconds and terminates peers that miss a pong, so abandoned TCP connections cannot retain sessions indefinitely.
 
+## Development project folder
+
+`npm run dev` backs its session with one folder on disk. The server owns that folder; browsers keep their memory filesystem as a mirror and receive no filesystem access. The Y.Doc stays the live authority. `ProjectFolder` syncs both directions in one serialized operation, at most every 200 ms after an edit or a change on disk, when the session expires and when the server is stopped with Ctrl+C or SIGTERM. A hard kill can lose the last moment of edits.
+
+For every file the server remembers the text and the document state of the last sync. If the text on disk differs from it, another program changed the file. That change is applied to a copy of the remembered state and merged like an edit of another participant, so neither side is overwritten. Writes go to a temporary file that is then renamed, and keep the mode, byte order mark and CRLF line endings of the file.
+
+New file names come from participants. A write is refused if it would go through a symbolic link, into `.git` or `node_modules`, or replace something that is not shared, for example a binary file or a name that differs only in case. Such files stay in the session and the server logs the reason. Hosted and joined projects of `npm start` never touch the disk.
+
 ## Development transport
 
-`npm run dev` enables one automatically joined session. Allocation is synchronous on the Node server, so the first request receives `user-1` and host authority, with sequential reader identities afterward. Colors use a permutation of the 24-bit RGB space instead of a repeating palette. Page lifetimes own dev credentials in memory; tab cloning and reload never reuse sessionStorage. Network reconnect retains the current page credential. No host election is performed.
+`npm run dev` enables one automatically joined session. The first participants wait for the same read of the project folder. Allocation is then synchronous on the Node server, so the first request receives `user-1` and host authority, with sequential reader identities afterward. Colors use a permutation of the 24-bit RGB space instead of a repeating palette. Page lifetimes own dev credentials in memory; tab cloning and reload never reuse sessionStorage. Network reconnect retains the current page credential. No host election is performed.
 
 The window owns a full mesh of reliable ordered WebRTC channels, while the worker keeps WebSocket authentication, signaling, heartbeat and recovery. Lexicographic participant ID chooses the offerer; SDP contains gathered ICE candidates. Only online members of the authenticated session can receive signaling. Peer teardown follows member departure, authoritative snapshot replacement, connection loss and page unload. Failed negotiation falls back to WebSocket until the next reconnect.
 

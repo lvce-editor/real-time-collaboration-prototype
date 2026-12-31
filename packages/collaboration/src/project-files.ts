@@ -3,6 +3,11 @@
 export const maxProjectFiles = 100
 export const maxProjectLength = 500_000
 
+export const sampleFiles: Readonly<Record<string, string>> = {
+  'README.md': '# Shared project\n\nEdit together.\n',
+  'src/main.js': 'console.log("Hello collaborators")\n',
+}
+
 export const isProjectPath = (path: unknown): path is string =>
   typeof path === 'string' && path.length <= 200 && /^[\w. -]+(?:\/[\w. -]+)*$/.test(path) && !path.split('/').some(part => part === '..' || part === '.')
 
