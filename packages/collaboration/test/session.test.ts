@@ -251,3 +251,35 @@ test('late joins and reconnects receive current cursors without asking every pee
   const replacement = await client(f.url, guest, 'batched'); await replacement.wait('snapshot')
   assert.deepEqual((await replacement.wait('roster')).cursors, [])
 })
+test('shared previews are host-only, reach late joiners and route input to the host', async t => {
+  const f = await fixture(); t.after(f.close)
+  const host = f.create('Host', { 'index.html': '<p>', 'main.js': '' }), guest = f.join(host.session, 'Guest')
+  const h = await client(f.url, host, 'batched'), g = await client(f.url, guest, 'batched')
+  assert.equal((await g.wait('snapshot')).preview, undefined); await h.wait('snapshot')
+  const preview = { id: 'one', revision: 1, file: 'index.html', css: ['p {}'], dom: [{ type: 4, childCount: 0, 'data-id': 'e1' }] }
+  h.send({ type: 'preview', preview })
+  assert.deepEqual((await g.wait('preview')).preview, preview)
+  const late = await client(f.url, f.join(host.session, 'Late'))
+  assert.deepEqual((await late.wait('snapshot')).preview, preview)
+  // A click for an earlier preview is dropped, the current one is delivered.
+  const event = { id: 'one', method: 'handleClick', args: ['e1', 1, 2] }
+  g.send({ type: 'preview-event', event: { ...event, id: 'zero' } }); g.send({ type: 'preview-event', event })
+  const received = await h.wait('preview-event')
+  assert.deepEqual(received.event, event); assert.equal(received.from, guest.id)
+  // Readers cannot open a preview on the host; writers can.
+  g.send({ type: 'preview-request', file: 'index.html' }); await grant(h, g, guest)
+  g.send({ type: 'preview-request', file: 'index.html' }); await h.wait('preview-request')
+  assert.equal(h.messages.filter(m => m.type === 'preview-request').length, 0)
+  h.send({ type: 'preview-close', id: 'one' }); assert.equal((await g.wait('preview-close')).id, 'one')
+  assert.equal(f.sessions.get(host.session).preview, undefined)
+  g.send({ type: 'preview', preview }); assert.match((await g.wait('error')).message, /Only the host/)
+})
+test('a disconnected host leaves no shared preview', async t => {
+  const f = await fixture(); t.after(f.close)
+  const host = f.create('Host', { 'index.html': '<p>' })
+  const h = await client(f.url, host), g = await client(f.url, f.join(host.session, 'Guest'))
+  await h.wait('snapshot'); await g.wait('snapshot')
+  h.send({ type: 'preview', preview: { id: 'one', revision: 1, file: 'index.html', css: [], dom: [] } }); await g.wait('preview')
+  h.socket.close(); await g.wait('preview-close')
+  assert.equal(f.sessions.get(host.session).preview, undefined)
+})

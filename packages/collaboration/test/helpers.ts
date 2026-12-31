@@ -20,6 +20,8 @@ type ProtocolMessage = {
   self?: { id: string; role: string }
   member?: { id: string; name: string; role: string; online: boolean; requested: boolean }
   files?: string[]
+  preview?: unknown
+  event?: unknown
 }
 
 export async function fixture(options: CreateOptions = {}) {

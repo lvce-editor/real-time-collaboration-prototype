@@ -7,6 +7,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
 import * as Y from 'yjs'
 import { fileURLToPath } from 'node:url'
+import { isPreviewFile, parsePreviewEvent, parsePreviewState, type PreviewState } from './preview-protocol.ts'
 
 type Role = 'host' | 'reader' | 'writer'
 export type Credentials = { session: string; token: string; id: string }
@@ -19,11 +20,15 @@ type ClientMessage =
   | { type: 'permission'; id: string; role: 'reader' | 'writer' }
   | { type: 'cursor'; file: string; cursor: CursorPosition }
   | { type: 'signal'; to: string; description: unknown }
+  | { type: 'preview'; preview: unknown }
+  | { type: 'preview-close'; id: string }
+  | { type: 'preview-event'; event: unknown }
+  | { type: 'preview-request'; file: string }
   | { type: 'ping' }
 type ServerMessage = Record<string, unknown> & { type: string }
 type PublishedCursor = { type: 'cursor'; id: string; file: string; cursor: CursorPosition; sequence: number }
 type Participant = { id: string; token: string; name: string; role: Role; color: string; requested: boolean; socket?: WebSocket; cursor?: PublishedCursor }
-type Session = { id: string; doc: Y.Doc; files: string[]; members: Map<string, Participant>; touched: number; development?: boolean; presence?: ReturnType<typeof setTimeout>; changes?: ReturnType<typeof publicMember>[]; snapshots?: Map<WebSocket, Participant>; snapshotTimer?: ReturnType<typeof setTimeout> }
+type Session = { id: string; doc: Y.Doc; files: string[]; members: Map<string, Participant>; touched: number; preview?: PreviewState; development?: boolean; presence?: ReturnType<typeof setTimeout>; changes?: ReturnType<typeof publicMember>[]; snapshots?: Map<WebSocket, Participant>; snapshotTimer?: ReturnType<typeof setTimeout> }
 export type CreateOptions = { idleMs?: number; maxMembers?: number; maxSessions?: number; development?: boolean }
 
 declare module 'ws' {
@@ -50,6 +55,7 @@ export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001,
   const sessions = new Map<string, Session>()
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1_400_000 })
   let presenceSequence = 0
+  const hostOf = (session: Session): Participant | undefined => [...session.members.values()].find(p => p.role === 'host')
   const compressedPresence = (message: ServerMessage): Buffer => {
     const header = Buffer.alloc(8)
     header.writeDoubleBE(++presenceSequence)
@@ -65,7 +71,7 @@ export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001,
       } else send(p.socket, data, message.type === 'members')
     }
   }
-  const snapshot = (session: Session, participant: Participant, members: ReturnType<typeof publicMember>[], presencePending = false): ServerMessage => ({ type: 'snapshot', peerKey: session.development ? keys.publicKey.export({ format: 'jwk' }) : undefined, session: session.id, update: encode(Y.encodeStateAsUpdate(session.doc)), files: session.files, self: publicMember(participant), members, presencePending, cursors: presencePending ? [] : [...session.members.values()].flatMap(p => p.socket && p.cursor ? [p.cursor] : []) })
+  const snapshot = (session: Session, participant: Participant, members: ReturnType<typeof publicMember>[], presencePending = false): ServerMessage => ({ type: 'snapshot', peerKey: session.development ? keys.publicKey.export({ format: 'jwk' }) : undefined, session: session.id, update: encode(Y.encodeStateAsUpdate(session.doc)), files: session.files, self: publicMember(participant), members, preview: participant.role === 'host' ? undefined : session.preview, presencePending, cursors: presencePending ? [] : [...session.members.values()].flatMap(p => p.socket && p.cursor ? [p.cursor] : []) })
   // Joining sockets in one burst share a serialized roster instead of each
   // constructing/stringifying the same growing directory. No members are omitted.
   const flushSnapshots = (session: Session): void => {
@@ -89,6 +95,14 @@ export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001,
     const changes = session.changes
     session.changes = undefined
     if (changes?.length) broadcast(session, { type: 'members', members: changes })
+  }
+  // Only the host's page executes a preview. Without its connection nobody could
+  // answer input, so participants must not keep a preview that looks alive.
+  const closePreview = (session: Session, except?: WebSocket): void => {
+    if (!session.preview) return
+    const { id } = session.preview
+    session.preview = undefined
+    broadcast(session, { type: 'preview-close', id }, except)
   }
   const publishMember = (session: Session, participant: Participant): void => {
     if (session.members.size <= 32) {
@@ -174,6 +188,7 @@ export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001,
           participant.socket = socket
           participant.cursor = undefined
           previous?.close(1000, 'Connection replaced')
+          if (participant.role === 'host') closePreview(session, socket)
           session.touched = Date.now()
           socket.batchedPresence = message.presence === 'batched'
           if (socket.batchedPresence) {
@@ -234,6 +249,30 @@ export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001,
             relay(session, participant, cursor)
             break
           }
+          case 'preview': {
+            if (participant.role !== 'host') throw new Error('Only the host can share a preview')
+            session.preview = parsePreviewState(message.preview, session.files)
+            broadcast(session, { type: 'preview', preview: session.preview }, socket)
+            break
+          }
+          case 'preview-close':
+            if (participant.role !== 'host') throw new Error('Only the host can share a preview')
+            if (session.preview?.id === message.id) closePreview(session, socket)
+            break
+          case 'preview-event': {
+            // Every invited participant may interact with the running page, but
+            // only through the preview the host currently shares.
+            const event = parsePreviewEvent(message.event)
+            if (participant.role === 'host') throw new Error('Invalid preview event')
+            if (session.preview?.id !== event.id) break
+            send(hostOf(session)?.socket, { type: 'preview-event', from: participant.id, event })
+            break
+          }
+          case 'preview-request':
+            if (typeof message.file !== 'string' || !session.files.includes(message.file) || !isPreviewFile(message.file)) throw new Error('Invalid preview file')
+            // Readers can watch and interact, but not decide what the host opens.
+            if (participant.role === 'writer') send(hostOf(session)?.socket, { type: 'preview-request', from: participant.id, file: message.file })
+            break
           case 'ping': send(socket, { type: 'pong' }); break
           default: throw new Error('Unknown message')
         }
@@ -250,7 +289,9 @@ export function createCollaboration({ idleMs = 30 * 60_000, maxMembers = 10_001,
       participant.socket = undefined
       participant.cursor = undefined
       session.touched = Date.now()
-      if (!closing) publishMember(session, participant)
+      if (closing) return
+      if (participant.role === 'host') closePreview(session)
+      publishMember(session, participant)
     })
   })
   const sweep = setInterval(() => {

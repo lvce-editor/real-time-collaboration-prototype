@@ -29,6 +29,20 @@ One browser queue serializes local native input, remote authority updates and pe
 A native command produces a splice against its current Y.Text replica; unaffected CRDT items survive. Incoming updates capture native selections as Yjs relative positions, apply the remote update, then refresh each open native editor without emitting a local edit. Remote snapshots clear positional native undo/redo history. Local undo remains available until a remote update; collaborative undo spanning remote updates is outside this prototype. Presence uses participant colors, name labels and initial avatars. Read-only DOM input and bridge checks complement decisive server authorization. Rejected pending edits reconnect to authority and are not replayed.
 
 
+## Shared HTML preview
+
+The host's native LVCE preview is the only one that executes a page. Its preview worker already renders from a serialized DOM and a list of stylesheets, so each host render is published as a complete state: preview identity, increasing revision, file, CSS and DOM. The server validates it, keeps only the latest one for late joins and reconnects, and sends it to the other participants. Their preview workers render that state with the same native view and never load the page or its scripts. States are combined to at most one per 50 ms, and to roughly 1 MB per second for large pages; a state may have up to 400,000 characters. Complete states are simpler than patches and make a late join identical to an update.
+
+Click, pointer press, key, input and change events of guests carry the preview identity and an element id. The server accepts them only from session members and only for the preview that is currently shared, and sends them to the host alone, which dispatches them to the page in arrival order. Element ids are never reused by the sandbox, so a click that was made before a page reload reaches no element instead of a wrong one. Every participant may interact, because playing does not change project files; edits still need write access. A writer who opens a preview that the host has not opened asks the host to open it. A reader sees a waiting message.
+
+Preview refreshes come from the shared document, not from an open editor. Local and remote edits are therefore handled alike, including edits to linked files that the host never opened. Changes made during a refresh are combined into the next one. A stylesheet edit replaces the styles of the running page. An HTML or script edit loads the page again and resets its in-memory state.
+
+The preview closes for guests when the host closes it, leaves, or disconnects, because nobody could answer input any more. An abruptly lost host connection is noticed by the server's liveness check, like other presence. The host's page keeps running during a reconnect and is then published again. A guest who closes the preview does not get it reopened by later updates of the same preview.
+
+Published content is treated as untrusted by guests. Embedded documents, workbench references, event handler properties, unknown attributes, script URLs and links that would navigate the workbench are removed, and form submission is prevented. Page CSS is applied like in the native preview.
+
+Not mirrored: canvas content, `alert` dialogs (shown on the host), pointer movement, scroll positions, text selection, media playback and typed form values that the page does not write to its DOM. Only one preview is shared at a time, the one the host opened last.
+
 ## Scope and scaling
 
 Projects support editing existing text files, switching files, selecting a folder on session creation, and downloading edited files. Creating/renaming/deleting files, binary assets, terminals, shared debugging, disk synchronization, offline editing, and undo semantics spanning permission revocation are outside this experiment.

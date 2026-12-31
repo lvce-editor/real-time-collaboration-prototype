@@ -32,13 +32,27 @@ export async function buildWorkbench(output: string) {
   }`],
     ['const commandMap = {', `const commandMap = {
   'Collaboration.local': (...args) => globalThis.lvceCollaboration.local(...args),
-  'Collaboration.action': (...args) => globalThis.lvceCollaboration.action(...args),`],
+  'Collaboration.action': (...args) => globalThis.lvceCollaboration.action(...args),
+  'Collaboration.previewNotify': (...args) => globalThis.lvceCollaboration?.preview(...args),`],
   ])
   await replace(join(base, 'renderer-worker/dist/rendererWorkerMain.js'), [
     ['const platform = Remote;', 'const platform = Web$1;'],
     ['const runEditorCommand = async (editor, fullId, restArgs, preserveFocus = false) => {', `const runEditorCommand = async (editor, fullId, restArgs, preserveFocus = false) => {
   if (editor.uri.startsWith('memfs:///collaboration/') && !['Editor.loadContent', 'Editor.updateDiagnostics', 'Editor.handleFocus', 'Editor.handleBlur', 'Editor.resize'].includes(fullId)) return state$A.rpc.invoke('Collaboration.local', editor, fullId, restArgs, preserveFocus);`],
-    ['const commandMap = {', `const commandMap = {
+    // A saved layout outlives its session. Restoring a shared preview from it would
+    // show a stale page and resize the workbench while the session opens its editor.
+    ['  const stateToRestore = restore ? savedState : undefined;', `  const stateToRestore = restore ? {
+    ...savedState,
+    ...(isSharedPreviewUrl(savedState?.previewUri) ? { previewUri: '', previewVisible: false } : {}),
+    ...(isSharedPreviewUrl(savedState?.secondaryPreviewUri) ? { secondaryPreviewUri: '', secondaryPreviewVisible: false } : {})
+  } : undefined;`],
+    ['  const savedTabs = getTabsFromSavedState(savedState);', `  if (savedState?.tabs?.some(tab => isSharedPreviewUrl(tab?.iframeSrc))) {
+    const tabs = savedState.tabs.filter(tab => !isSharedPreviewUrl(tab?.iframeSrc));
+    savedState = tabs.length > 0 ? { ...savedState, iframeSrc: tabs[0].iframeSrc, selectedTabIndex: 0, tabs } : undefined;
+  }
+  const savedTabs = getTabsFromSavedState(savedState);`],
+    ['const commandMap = {', `const isSharedPreviewUrl = url => isHtmlPreviewUrl(url) && decode(url).startsWith('memfs:///collaboration/');
+const commandMap = {
   'Collaboration.raw': async (editor, command, args, preserveFocus) => {
     await actualInvoke(command, editor.uid, ...args);
     const result = await renderPendingEditors(editor, preserveFocus);
@@ -84,11 +98,78 @@ export async function buildWorkbench(output: string) {
     const main = Object.values(getAllInstances()).find(x => x.moduleId === 'Main');
     if (main) await execute$8('Viewlet.executeViewletCommand', main.state.uid, 'closeAllEditors');
   },
+  'Collaboration.previewNotify': (...args) => state$A.rpc.invoke('Collaboration.previewNotify', ...args),
+  'Collaboration.previewSetMode': (mode) => PreviewWorker.invoke('Collaboration.previewSetMode', mode),
+  'Collaboration.previewMirror': (mirror) => PreviewWorker.invoke('Collaboration.previewMirror', mirror),
+  'Collaboration.previewEvent': (method, args) => PreviewWorker.invoke('Collaboration.previewEvent', method, args),
+  'Collaboration.previewRender': (uid) => executeViewletCommand(uid, 'rerender'),
+  'Collaboration.previewFilesChanged': async (files) => {
+    for (const [name, text] of Object.entries(files)) await writeFile$f('memfs:///collaboration/' + name, text);
+    await PreviewWorker.invoke('Collaboration.previewFilesChanged', Object.keys(files));
+  },
+  'Collaboration.previewOpen': async (file, replace = false) => {
+    const uri = 'memfs:///collaboration/' + file;
+    if (Object.values(getAllInstances()).some(x => x.moduleId === 'Preview' && x.state?.uri === uri)) return;
+    if (replace) await commandMap['Collaboration.previewClose']();
+    await execute$8('Layout.showPreview', uri);
+  },
+  'Collaboration.previewClose': async () => {
+    const isShared = tab => isSharedPreviewUrl(tab.iframeSrc);
+    let closed = 0;
+    for (const browser of Object.values(getAllInstances()).filter(x => x.moduleId === 'SimpleBrowser' && x.state?.tabs?.some(isShared))) {
+      const { tabs, uid } = browser.state;
+      const layout = Object.values(getAllInstances()).find(x => x.moduleId === 'Layout')?.state;
+      closed += tabs.filter(isShared).length;
+      if (tabs.every(isShared) && layout?.previewId === uid) await execute$8('Layout.hidePreview');
+      else if (tabs.every(isShared) && layout?.secondaryPreviewId === uid) await execute$8('Layout.hideSecondaryPreview');
+      else for (let i = tabs.length - 1; i >= 0; i--) if (isShared(tabs[i])) await executeViewletCommand(uid, 'closeTab', i);
+    }
+    return closed;
+  },
   'Collaboration.pick': (items) => showQuickPick({items: items.map(item => ({...item, value: item}))}),
   'Collaboration.input': (options) => showQuickInput(options),
   'Collaboration.controls': (...args) => state$A.rpc.invoke('Collaboration.action', ...args),`],
+    // Workers call the renderer worker through its command registry.
+    ['Object.assign(commandMapRef, commandMap);', `Object.assign(commandMapRef, commandMap);
+  for (const id of ['Collaboration.previewNotify', 'Collaboration.previewRender']) register$2(id, commandMap[id]);`],
     ['return extensions.flatMap(getCommandsFromExtension);', `return [...extensions.flatMap(getCommandsFromExtension), { id: 'Collaboration.controls', label: 'Collaboration: Session controls' }];`],
     ["const executeCommand = async (id, ...args) => {", "const executeCommand = async (id, ...args) => {\n  if (id === 'Collaboration.controls') return state$A.rpc.invoke('Collaboration.action', ...args);"],
+  ])
+  await replace(join(base, 'preview-worker/dist/previewWorkerMain.js'), [
+    ['const existingCommandMap = {', `${await readFile(new URL('../patches/preview-collaboration.js', import.meta.url), 'utf8')}\nconst existingCommandMap = {`],
+    ["  'Preview.logWarning': logWarning", `  'Preview.logWarning': logWarning,
+  'Collaboration.previewSetMode': collaborationSetMode,
+  'Collaboration.previewMirror': collaborationSetMirror,
+  'Collaboration.previewFilesChanged': collaborationFilesChanged,
+  'Collaboration.previewEvent': collaborationPreviewEvent`],
+    // Guests render the published state instead of loading and executing the page.
+    ['const updateContent = async (state, uri) => {', `const updateContent = async (state, uri) => {
+  if (isCollaborationMirror(uri)) return { ...state, ...collaborationLoadMirror(uri) };`],
+    ['const callAndUpdate = async (state, method, ...args) => {', `const callAndUpdate = async (state, method, ...args) => {
+  if (isCollaborationMirror(state.uri)) {
+    collaborationNotify('event', { args, method: method.slice('SandBox.'.length) });
+    return state;
+  }`],
+    ['const render2 = (uid, diffResult) => {', 'const render2 = (uid, diffResult) => {\n  collaborationRendered(uid);'],
+    ['  dispose$1(uid);', '  dispose$1(uid);\n  collaborationDisposed(uid);'],
+    ["  await invoke('Preview.rerender');\n  return state;", `  if (isCollaborationUri(state.uri)) await invoke('Collaboration.previewRender', state.uid);
+  else await invoke('Preview.rerender');
+  return state;`],
+    // Shared files refresh from the collaborative document, for local and remote edits alike.
+    ['    if (!state.uri) {\n      continue;', '    if (!state.uri || isCollaborationUri(state.uri)) {\n      continue;'],
+    ['    if (await updatePreviewForChangedEditor(', '    if (!isCollaborationUri(state.uri) && await updatePreviewForChangedEditor('],
+    ['const getLinkedStyleSheetCss = state => {', `const getLinkedStyleSheetCss = state => {
+  const collaborationCss = collaborationLinkedCss.get(state.uid);
+  if (collaborationCss) return collaborationCss;`],
+    ["  await sandboxRpc.invoke('SandBox.loadContent', uid, width, height, content, scripts);", `  collaborationLinkedCss.delete(uid);
+  if (collaborationMode === 'host') collaborationLinkedCss.set(uid, getLinkedStyleSheetCss(state));
+  await sandboxRpc.invoke('SandBox.loadContent', uid, width, height, content, scripts);`],
+  ])
+  await replace(join(base, 'preview-sandbox-worker/dist/previewSandBoxWorkerMain.js'), [
+    // Ids are never reused, so an event for a page that has since been reloaded
+    // cannot reach an unrelated element of the new page.
+    ['const getOrCreateHdId = (node, context) => {', 'let collaborationNextId = 0;\nconst getOrCreateHdId = (node, context) => {'],
+    ['  const hdId = String(context.nextId++);', '  const hdId = `e${++collaborationNextId}`;'],
   ])
   await replace(join(base, 'main-area-worker/dist/mainAreaWorkerMain.js'), [
     ['const getViewletModuleId$1 = async (uri, opener, applicationId) => {', "const getViewletModuleId$1 = async (uri, opener, applicationId) => {\n  if (uri.startsWith('memfs:///collaboration/')) return 'Editor';"],
